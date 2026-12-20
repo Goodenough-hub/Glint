@@ -8,7 +8,7 @@ final class HotKeyCenter {
         case pinClipboard = 3
     }
 
-    private static let signature: OSType = 0x424C4E31 // BLN1
+    private static let signature: OSType = 0x474C4E54 // GLNT
     private var references: [EventHotKeyRef?] = []
     private var handler: EventHandlerRef?
     var onAction: ((Action) -> Void)?

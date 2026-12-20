@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import BarLensCore
+import GlintCore
 
 final class SettingsPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -311,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showSettings()
         })
         menu.addItem(.separator())
-        menu.addItem(MenuActionItem(title: "退出 BarLens", keyEquivalent: "q") {
+        menu.addItem(MenuActionItem(title: "退出 Glint", keyEquivalent: "q") {
             NSApp.terminate(nil)
         })
 

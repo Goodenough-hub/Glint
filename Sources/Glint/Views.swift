@@ -1,5 +1,5 @@
 import SwiftUI
-import BarLensCore
+import GlintCore
 
 // MARK: - Basic components
 

@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
-import BarLensCore
+import GlintCore
 
 final class PanelLayoutModel: ObservableObject {
     @Published var tailX: CGFloat = 48

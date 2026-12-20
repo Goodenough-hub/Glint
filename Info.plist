@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>BarLens</string>
+    <string>Glint</string>
     <key>CFBundleDisplayName</key>
-    <string>BarLens</string>
+    <string>Glint</string>
     <key>CFBundleExecutable</key>
-    <string>BarLens</string>
+    <string>Glint</string>
     <key>CFBundleIdentifier</key>
-    <string>app.barlens</string>
+    <string>app.glint</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundlePackageType</key>

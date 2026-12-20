@@ -5,10 +5,10 @@ cd "$(dirname "$0")"
 swift test
 swift build -c release
 
-APP="dist/BarLens.app"
+APP="dist/Glint.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp ".build/release/BarLens" "$APP/Contents/MacOS/BarLens"
+cp ".build/release/Glint" "$APP/Contents/MacOS/Glint"
 cp "Info.plist" "$APP/Contents/Info.plist"
 codesign --force --sign - "$APP" >/dev/null
 echo "已生成 $APP"

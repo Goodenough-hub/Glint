@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import BarLensCore
+import GlintCore
 
 private func runDiagnosticDump() -> Never {
     let monitor = SystemMonitor()

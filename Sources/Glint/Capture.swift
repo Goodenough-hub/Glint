@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import ScreenCaptureKit
-import BarLensCore
+import GlintCore
 
 private enum CaptureError: LocalizedError {
     case noScreen
@@ -454,7 +454,7 @@ final class CaptureController {
             return true
         }
         _ = CGRequestScreenCaptureAccess()
-        note("需要屏幕录制权限：请在 系统设置 › 隐私与安全性 › 屏幕录制 中勾选 BarLens 后重试")
+        note("需要屏幕录制权限：请在 系统设置 › 隐私与安全性 › 屏幕录制 中勾选 Glint 后重试")
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
@@ -840,7 +840,7 @@ final class CaptureController {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return "BarLens-\(formatter.string(from: Date())).png"
+        return "Glint-\(formatter.string(from: Date())).png"
     }
 
     private func note(_ text: String) {

@@ -1,6 +1,6 @@
 import AppKit
 import Combine
-import BarLensCore
+import GlintCore
 
 struct PinInfo: Identifiable, Equatable {
     let id: UUID
@@ -50,7 +50,7 @@ final class AppState: ObservableObject {
     var actions = PaletteActions()
 
     private let defaults = UserDefaults.standard
-    private static let configKey = "barlens.config"
+    private static let configKey = "glint.config"
 
     init() {
         if let data = defaults.data(forKey: Self.configKey),

@@ -1,5 +1,5 @@
 import AppKit
-import BarLensCore
+import GlintCore
 
 final class StatusItemView: NSView {
     private var entry: MenuEntry
@@ -643,7 +643,7 @@ final class StatusBarController {
                 item = existing
             } else {
                 item = NSStatusBar.system.statusItem(withLength: 34)
-                item.autosaveName = "barlens.status.\(entry.id)"
+                item.autosaveName = "glint.status.\(entry.id)"
                 let view = StatusItemView(entry: entry)
                 if let button = item.button {
                     button.title = ""

@@ -1,6 +1,6 @@
-# BarLens
+# Glint
 
-macOS 原生菜单栏工具：系统状态监控 + 截图 / 贴图。AppKit + SwiftUI 实现，SwiftPM 管理，无第三方依赖；应用为 `LSUIElement`（不占 Dock 图标），bundle id `app.barlens`。
+macOS 原生菜单栏工具：系统状态监控 + 截图 / 贴图。AppKit + SwiftUI 实现，SwiftPM 管理，无第三方依赖；应用为 `LSUIElement`（不占 Dock 图标），bundle id `app.glint`。
 
 ## 功能
 
@@ -28,7 +28,7 @@ macOS 原生菜单栏工具：系统状态监控 + 截图 / 贴图。AppKit + Sw
 - 全局快捷键 `⌥⇧F` 当前屏截图：直接复制整屏 PNG 到剪贴板，不弹出操作条。
 - 窗口截图：右键状态项 → `窗口截图`，列出屏幕上有标题的普通窗口，点击选择后复制窗口 PNG。
 - Retina 屏按原生像素分辨率输出（例如 2560×1440 逻辑屏输出 5120×2880 像素）。
-- `保存` 弹出系统保存面板，格式 PNG，默认文件名 `BarLens-yyyyMMdd-HHmmss`。
+- `保存` 弹出系统保存面板，格式 PNG，默认文件名 `Glint-yyyyMMdd-HHmmss`。
 - 本版本不包含截图标注编辑（箭头、文字、马赛克等）。
 
 ### 贴图
@@ -42,19 +42,19 @@ macOS 原生菜单栏工具：系统状态监控 + 截图 / 贴图。AppKit + Sw
 首次截图需要「屏幕录制」权限：
 
 1. 触发任意截图快捷键（如 `⌥⇧S`）。
-2. 若尚未授权，BarLens 会打开系统设置 → 隐私与安全性 → 屏幕录制。
-3. 勾选 BarLens 并重启应用。
+2. 若尚未授权，Glint 会打开系统设置 → 隐私与安全性 → 屏幕录制。
+3. 勾选 Glint 并重启应用。
 
-直接运行 `dist/BarLens.app/Contents/MacOS/BarLens` 时会继承调用终端已有的屏幕录制权限，便于开发调试。
+直接运行 `dist/Glint.app/Contents/MacOS/Glint` 时会继承调用终端已有的屏幕录制权限，便于开发调试。
 
 ## 构建与运行
 
 依赖：macOS 14+、Swift 工具链（CommandLineTools 即可，无需完整 Xcode）。
 
 ```bash
-cd BarLens
-./build.sh          # 固定顺序：swift test → swift build -c release → 组装并 ad-hoc 签名 dist/BarLens.app
-open dist/BarLens.app
+cd Glint
+./build.sh          # 固定顺序：swift test → swift build -c release → 组装并 ad-hoc 签名 dist/Glint.app
+open dist/Glint.app
 ```
 
 手动执行等价步骤：
@@ -64,14 +64,14 @@ swift test
 swift build -c release
 ```
 
-`build.sh` 将 `.build/release/BarLens`、`Info.plist` 复制到 `dist/BarLens.app` 并执行 `codesign --force --sign -`。产物目录 `dist/`、构建目录 `.build/` 已在 `.gitignore` 中排除。
+`build.sh` 将 `.build/release/Glint`、`Info.plist` 复制到 `dist/Glint.app` 并执行 `codesign --force --sign -`。产物目录 `dist/`、构建目录 `.build/` 已在 `.gitignore` 中排除。
 
-退出：右键状态项 → `退出 BarLens`，或在设置窗口点 `退出`。
+退出：右键状态项 → `退出 Glint`，或在设置窗口点 `退出`。
 
 ### 诊断输出
 
 ```bash
-dist/BarLens.app/Contents/MacOS/BarLens --dump
+dist/Glint.app/Contents/MacOS/Glint --dump
 ```
 
 启动监控采样约 3.5 秒后打印一次快照并退出，包含：样本数、CPU 总体与分核数、Load、CPU 型号、内存可用 / 总量 / 已用 / 压力 / Swap、启动卷容量、网络接口 / IP / 实时速率 / 累计流量、进程数及 TOP 3。
@@ -92,8 +92,8 @@ dist/BarLens.app/Contents/MacOS/BarLens --dump
 
 配置通过 `UserDefaults` 持久化：
 
-- domain：`app.barlens`
-- key：`barlens.config`，值为 UTF-8 JSON 编码的 `Data`
+- domain：`app.glint`
+- key：`glint.config`，值为 UTF-8 JSON 编码的 `Data`
 
 字段：
 
@@ -117,28 +117,28 @@ dist/BarLens.app/Contents/MacOS/BarLens --dump
 查看当前配置：
 
 ```bash
-swift -e 'import Foundation; if let d = UserDefaults(suiteName: "app.barlens")?.data(forKey: "barlens.config") { print(String(data: d, encoding: .utf8) ?? "") }'
+swift -e 'import Foundation; if let d = UserDefaults(suiteName: "app.glint")?.data(forKey: "glint.config") { print(String(data: d, encoding: .utf8) ?? "") }'
 ```
 
 恢复首次启动默认配置：
 
 ```bash
-defaults delete app.barlens
+defaults delete app.glint
 ```
 
 ## 目录结构
 
 ```text
-BarLens/
+Glint/
 ├── Package.swift
 ├── Info.plist
 ├── build.sh
 ├── Sources/
-│   ├── BarLensCore/           # 纯模型与几何逻辑，可单测
+│   ├── GlintCore/           # 纯模型与几何逻辑，可单测
 │   │   ├── Config.swift       # 配置、预设、模块位置、菜单项推导
 │   │   ├── Metrics.swift      # 指标快照模型、格式化与历史序列
 │   │   └── CaptureGeometry.swift
-│   └── BarLens/               # AppKit / SwiftUI 应用层
+│   └── Glint/               # AppKit / SwiftUI 应用层
 │       ├── main.swift         # 入口与 --dump 诊断
 │       ├── App.swift          # AppDelegate、状态项生命周期、右键菜单、设置窗口
 │       ├── AppState.swift     # 可观察状态与配置持久化
@@ -150,7 +150,7 @@ BarLens/
 │       ├── Pins.swift         # 贴图窗口管理
 │       ├── HotKeys.swift      # 全局碳热键
 │       └── Theme.swift        # 颜色与尺寸 token
-└── Tests/BarLensCoreTests/
+└── Tests/GlintCoreTests/
     └── CoreTests.swift        # Swift Testing 单元测试
 ```
 

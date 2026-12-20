@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 import Testing
-@testable import BarLensCore
+@testable import GlintCore
 
 @Suite struct CoreTests {
     @Test func defaultConfigMatchesOneMenuEntry() {

@@ -2,15 +2,15 @@
 import PackageDescription
 
 let package = Package(
-    name: "BarLens",
+    name: "Glint",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "BarLensCore", targets: ["BarLensCore"]),
-        .executable(name: "BarLens", targets: ["BarLens"]),
+        .library(name: "GlintCore", targets: ["GlintCore"]),
+        .executable(name: "Glint", targets: ["Glint"]),
     ],
     targets: [
-        .target(name: "BarLensCore"),
-        .executableTarget(name: "BarLens", dependencies: ["BarLensCore"]),
-        .testTarget(name: "BarLensCoreTests", dependencies: ["BarLensCore"]),
+        .target(name: "GlintCore"),
+        .executableTarget(name: "Glint", dependencies: ["GlintCore"]),
+        .testTarget(name: "GlintCoreTests", dependencies: ["GlintCore"]),
     ]
 )

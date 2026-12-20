@@ -1,12 +1,12 @@
 import Foundation
 import Darwin
-import BarLensCore
+import GlintCore
 
 final class SystemMonitor {
     var onSnapshot: ((MetricSnapshot) -> Void)?
     var onProcesses: (([ProcessSample]) -> Void)?
 
-    private let queue = DispatchQueue(label: "app.barlens.monitor", qos: .utility)
+    private let queue = DispatchQueue(label: "app.glint.monitor", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var processTimer: DispatchSourceTimer?
     private var foreground = false
