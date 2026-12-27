@@ -210,6 +210,7 @@ struct TrendChart: View {
     let colorA: Color
     let colorB: Color?
     var upperBound: Double? = nil
+    var height: CGFloat = 50
 
     var body: some View {
         Canvas { context, size in
@@ -244,7 +245,7 @@ struct TrendChart: View {
                 draw(series: secondary, color: colorB, fillOpacity: 0.22, in: rect, top: top, context: &context)
             }
         }
-        .frame(height: 50)
+        .frame(height: height)
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.chartBackground))
     }
@@ -346,11 +347,12 @@ struct ProcessRow: View {
 
 struct ProcessList: View {
     let rows: [ProcessRowModel]
+    var emptyText = "等待进程采样…"
 
     var body: some View {
         VStack(spacing: 4) {
             if rows.isEmpty {
-                Text("等待进程采样…")
+                Text(emptyText)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.sub)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -416,7 +418,7 @@ struct PanelView: View {
 
     private var header: some View {
         HStack(spacing: 7) {
-            if page != .home && entryID == "home" {
+            if page != .home && PanelPage(entryID: entryID) == .home {
                 HoverButton(action: onBack) {
                     SymbolIcon(name: "chevron.left", size: 13)
                         .foregroundStyle(Theme.front)
@@ -449,7 +451,7 @@ struct PanelView: View {
     @ViewBuilder
     private var content: some View {
         switch page {
-        case .home: HomePage(state: state)
+        case .home: HomePage(state: state, preferences: state.preferences)
         case .shot: ShotPage(state: state)
         case .cpu: CPUPage(state: state)
         case .mem: MemoryPage(state: state)
@@ -468,13 +470,24 @@ struct PanelView: View {
             HoverButton(action: { state.actions.openSettings() }) {
                 HStack(spacing: 4) {
                     SymbolIcon(name: "slider.horizontal.3", size: 11)
-                    Text("菜单栏设置")
+                    Text("偏好设置")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .foregroundStyle(Theme.key)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
             }
+            HoverButton(action: { state.actions.quit() }, hoverBackground: Theme.sys.opacity(0.12)) {
+                HStack(spacing: 4) {
+                    SymbolIcon(name: "power", size: 11)
+                    Text("退出")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .foregroundStyle(Theme.sys)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+            }
+            .help("退出 Glint")
         }
     }
 
@@ -490,7 +503,7 @@ struct PanelView: View {
         case .mem:
             return "压力 \(snap.memory.pressureTitle)"
         case .ssd:
-            return "已用 \(ByteFormat.percent(snap.disk.usedRatio * 100))"
+            return snap.disk.total > 0 ? "已用 \(ByteFormat.percent(snap.disk.usedRatio * 100))" : "监控卷不可用"
         case .net:
             return snap.network.interface.isEmpty ? "无活动接口" : snap.network.interface
         }
@@ -510,21 +523,127 @@ struct PanelView: View {
 
 struct HomePage: View {
     @ObservedObject var state: AppState
+    @ObservedObject var preferences: Preferences
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             tools
-            Text(state.displayNote)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.key)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.tint))
+            HStack(spacing: 6) {
+                Text(state.displayNote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HoverButton(action: { state.page = .shot }) {
+                    Text("全部截图 ›").fixedSize()
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Theme.key)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.tint))
 
             overviewCards
-            topProcesses
+            bottomCard
         }
+    }
+
+    @ViewBuilder
+    private var bottomCard: some View {
+        PlainCard(padding: 9) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(bottomCardTitle)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.sub)
+                        .textCase(.uppercase)
+                        .tracking(0.4)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Menu {
+                        ForEach(MonitorPreferences.HomeCard.allCases) { card in
+                            Button {
+                                preferences.monitor.homeCard = card
+                            } label: {
+                                if preferences.monitor.homeCard == card {
+                                    Label(card.title, systemImage: "checkmark")
+                                } else {
+                                    Text(card.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(preferences.monitor.homeCard.title)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.key)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.tint))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("切换概览底部卡片")
+                }
+                .padding(.bottom, 6)
+
+                bottomCardContent
+            }
+        }
+    }
+
+    private var bottomCardTitle: String {
+        switch preferences.monitor.homeCard {
+        case .cpu: return "CPU Top 5"
+        case .memory: return "物理内存 Top 5"
+        case .disk:
+            let disk = state.snapshot.disk
+            return disk.total > 0 ? "SSD · \(disk.name)" : "SSD · 监控卷不可用"
+        case .network:
+            return "网络带宽 Top 5"
+        }
+    }
+
+    @ViewBuilder
+    private var bottomCardContent: some View {
+        switch preferences.monitor.homeCard {
+        case .cpu:
+            ProcessList(rows: cpuTopRows)
+        case .memory:
+            ProcessList(rows: footprintRows(samples: state.processes, limit: 5))
+        case .disk:
+            let disk = state.snapshot.disk
+            VStack(alignment: .leading, spacing: 6) {
+                StackBar(segments: [StackBar.Segment(fraction: disk.usedRatio, color: Theme.key)], height: 7)
+                KeyValueGrid(items: [
+                    .init(label: "可用空间", value: disk.total > 0 ? ByteFormat.string(Double(disk.available)) : "--", color: Theme.key),
+                    .init(label: "已用空间", value: disk.total > 0 ? ByteFormat.string(Double(disk.used)) : "--"),
+                    .init(label: "总容量", value: disk.total > 0 ? ByteFormat.string(Double(disk.total)) : "--"),
+                ])
+            }
+        case .network:
+            let unit = preferences.monitor.network
+            ProcessList(
+                rows: networkRows(samples: state.processes, unit: unit, limit: 5),
+                emptyText: state.processes.isEmpty ? "等待网络采样…" : "当前无活跃带宽占用"
+            )
+        }
+    }
+
+    private var cpuTopRows: [ProcessRowModel] {
+        let palette: [Color] = [Theme.usr, Theme.sys, Theme.purple, Theme.key, Theme.sub]
+        return ProcessSample.topByCPU(state.processes, limit: 5)
+            .enumerated()
+            .map { index, sample in
+                ProcessRowModel(
+                    name: sample.name,
+                    value: "\(ByteFormat.percent(sample.cpuPercent)) · 单核",
+                    fraction: min(1, max(0, sample.cpuPercent / 100)),
+                    color: palette[index % palette.count]
+                )
+            }
     }
 
     private var tools: some View {
@@ -533,23 +652,18 @@ struct HomePage: View {
                       GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)],
             spacing: 5
         ) {
-            ToolButton(icon: "camera.viewfinder", title: "区域", shortcut: "⌥⇧S") {
-                state.actions.captureRegion()
-            }
-            ToolButton(icon: "macwindow", title: "窗口", shortcut: "点击选择") {
-                state.actions.captureWindow()
-            }
-            ToolButton(icon: "display", title: "当前屏", shortcut: "⌥⇧F") {
-                state.actions.captureScreen()
-            }
-            ToolButton(icon: "pin", title: "贴图", shortcut: "⌘⇧V") {
-                state.actions.pinFromClipboard()
+            ForEach([CaptureAction.region, .window, .screen, .pinClipboard]) { item in
+                ToolButton(icon: item.icon, title: item.shortTitle, shortcut: state.shortcuts[item] ?? "") {
+                    state.actions.capture(item)
+                }
             }
         }
     }
 
     private var overviewCards: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+        let disk = state.snapshot.disk
+        let unit = preferences.monitor.network
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
             OverviewCard(
                 icon: "cpu",
                 title: "CPU",
@@ -575,12 +689,12 @@ struct HomePage: View {
             OverviewCard(
                 icon: "internaldrive",
                 title: "SSD",
-                right: ByteFormat.percent(state.snapshot.disk.usedRatio * 100),
+                right: disk.total > 0 ? ByteFormat.percent(disk.usedRatio * 100) : "--",
                 rightColor: Theme.front,
-                value: "\(ByteFormat.string(Double(state.snapshot.disk.available))) 可用",
-                segments: [StackBar.Segment(fraction: state.snapshot.disk.usedRatio, color: Theme.key)],
-                leftSub: state.snapshot.disk.name.isEmpty ? "启动卷" : state.snapshot.disk.name,
-                rightSub: "\(ByteFormat.compact(Double(state.snapshot.disk.total))) ›"
+                value: disk.total > 0 ? "\(ByteFormat.string(Double(disk.available))) 可用" : "监控卷不可用",
+                segments: [StackBar.Segment(fraction: disk.usedRatio, color: Theme.key)],
+                leftSub: disk.name,
+                rightSub: disk.total > 0 ? "\(ByteFormat.compact(Double(disk.total))) ›" : "-- ›"
             ) { state.page = .ssd }
 
             OverviewCard(
@@ -588,33 +702,11 @@ struct HomePage: View {
                 title: "网络",
                 right: state.snapshot.network.interface.isEmpty ? "离线" : state.snapshot.network.interface,
                 rightColor: state.snapshot.network.interface.isEmpty ? Theme.sub : Theme.ok,
-                value: "↓ \(ByteFormat.rate(state.snapshot.network.downPerSecond))",
+                value: "↓ \(unit.rate(state.snapshot.network.downPerSecond))",
                 segments: networkSegments,
-                leftSub: "↑ \(ByteFormat.rate(state.snapshot.network.upPerSecond))",
+                leftSub: "↑ \(unit.rate(state.snapshot.network.upPerSecond))",
                 rightSub: state.snapshot.network.ipv4.isEmpty ? "无 IP" : "\(state.snapshot.network.ipv4) ›"
             ) { state.page = .net }
-        }
-    }
-
-    private var topProcesses: some View {
-        let rows: [ProcessRowModel] = state.processes
-            .sorted { $0.cpuPercent > $1.cpuPercent }
-            .prefix(3)
-            .enumerated()
-            .map { index, sample in
-                let colors = [Theme.sys, Theme.usr, Theme.purple]
-                return ProcessRowModel(
-                    name: sample.name,
-                    value: "\(ByteFormat.percent(sample.cpuPercent)) · 单核",
-                    fraction: min(1, max(0, sample.cpuPercent / 100)),
-                    color: colors[index % colors.count]
-                )
-            }
-        return PlainCard(padding: 9) {
-            VStack(alignment: .leading, spacing: 0) {
-                SectionHeader(title: "活跃进程 Top 3", right: "按单核占用")
-                ProcessList(rows: rows)
-            }
         }
     }
 
@@ -766,6 +858,48 @@ struct OverviewCard: View {
     }
 }
 
+private extension CaptureAction {
+    var icon: String {
+        switch self {
+        case .region: return "camera.viewfinder"
+        case .window: return "macwindow"
+        case .screen: return "display"
+        case .scroll: return "arrow.up.and.down.square"
+        case .video: return "video"
+        case .gif: return "film"
+        case .ocr: return "text.viewfinder"
+        case .delay: return "timer"
+        case .repeatRegion: return "rectangle.dashed"
+        case .pinClipboard: return "pin"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .region: return "区域"
+        case .window: return "窗口"
+        case .screen: return "当前屏"
+        case .pinClipboard: return "贴图"
+        default: return title
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .region: return "拖动框选要截取的区域"
+        case .window: return "点选窗口，空格切换区域"
+        case .screen: return "截取指针所在的整屏"
+        case .scroll: return "框选后向上或向下滚动，拼成长图"
+        case .video: return "框选录制范围，保存无声 MP4"
+        case .gif: return "框选录制范围，保存动图"
+        case .ocr: return "框选后在本机识别并复制文字"
+        case .delay: return "倒计时后截取当前屏幕"
+        case .repeatRegion: return "重新截取上次区域"
+        case .pinClipboard: return "置顶悬浮 · 滚轮缩放"
+        }
+    }
+}
+
 struct ShotPage: View {
     @ObservedObject var state: AppState
 
@@ -773,26 +907,30 @@ struct ShotPage: View {
         VStack(alignment: .leading, spacing: 7) {
             PlainCard(padding: 9) {
                 VStack(alignment: .leading, spacing: 2) {
-                    SectionHeader(title: "快捷捕获", right: "不常驻帧缓存")
-                    ShotActionRow(icon: "camera.viewfinder", title: "区域截图", subtitle: "框选后复制 / 贴图 / 保存 png", key: "⌥ ⇧ S") {
-                        state.actions.captureRegion()
+                    HStack {
+                        SectionHeader(title: "快捷捕获", right: "")
+                        HoverButton(action: state.actions.openHotKeys) {
+                            Text("快捷键…").font(.system(size: 11)).foregroundStyle(Theme.key).fixedSize()
+                        }
                     }
-                    ShotActionRow(icon: "macwindow", title: "窗口截图", subtitle: "选择屏幕上的窗口单帧捕获", key: "选择") {
-                        state.actions.captureWindow()
+                    ScrollView {
+                        VStack(spacing: 1) {
+                            ForEach(CaptureAction.allCases) { item in
+                                ShotActionRow(icon: item.icon, title: item.title, subtitle: item.hint,
+                                              key: state.shortcuts[item] ?? "") {
+                                    state.actions.capture(item)
+                                }
+                            }
+                        }
                     }
-                    ShotActionRow(icon: "display", title: "当前屏截图", subtitle: "捕获指针所在屏幕并复制", key: "⌥ ⇧ F") {
-                        state.actions.captureScreen()
-                    }
-                    ShotActionRow(icon: "pin", title: "从剪贴板贴图", subtitle: "置顶悬浮 · 滚轮缩放", key: "⌘ ⇧ V") {
-                        state.actions.pinFromClipboard()
-                    }
+                    .frame(height: 300)
                 }
             }
 
             PlainCard(padding: 9) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("活跃贴图 (\(state.pins.count) / \(PinManager.maxPins))")
+                        Text("活跃贴图 (\(state.pins.count) / \(CapturePreferences.maxPins))")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(Theme.sub)
                             .textCase(.uppercase)
@@ -1110,12 +1248,7 @@ struct MemoryPage: View {
                 }
             }
 
-            PlainCard(padding: 9) {
-                VStack(alignment: .leading, spacing: 0) {
-                    SectionHeader(title: "物理内存足迹 Top 4 (phys_footprint)", right: "占用")
-                    ProcessList(rows: footprintRows)
-                }
-            }
+            FootprintCard(samples: state.processes, title: "物理内存足迹 Top 5 (phys_footprint)", limit: 5)
         }
     }
 
@@ -1137,18 +1270,47 @@ struct MemoryPage: View {
             StackBar.Segment(fraction: Double(mem.cached) / total, color: Theme.key, opacity: 0.45),
         ]
     }
+}
 
-    private var footprintRows: [ProcessRowModel] {
-        let sorted = state.processes.sorted { $0.footprint > $1.footprint }.prefix(4)
-        let maxValue = max(1, sorted.first?.footprint ?? 1)
-        let palette: [Color] = [Theme.purple, Theme.usr, Theme.warn, Theme.key]
-        return sorted.enumerated().map { index, sample in
-            ProcessRowModel(
-                name: sample.name,
-                value: ByteFormat.string(Double(sample.footprint)),
-                fraction: Double(sample.footprint) / Double(maxValue),
-                color: palette[index % palette.count]
-            )
+private func networkRows(samples: [ProcessSample], unit: MonitorPreferences.Network, limit: Int) -> [ProcessRowModel] {
+    let sorted = ProcessSample.topByNetwork(samples, limit: limit)
+    let maxValue = max(1.0, sorted.first?.netTotalPerSecond ?? 1.0)
+    let palette: [Color] = [Theme.usr, Theme.sys, Theme.purple, Theme.key, Theme.sub]
+    return sorted.enumerated().map { index, sample in
+        ProcessRowModel(
+            name: sample.name,
+            value: "↓ \(unit.rate(sample.netDownPerSecond, compact: true)) ↑ \(unit.rate(sample.netUpPerSecond, compact: true))",
+            fraction: sample.netTotalPerSecond / maxValue,
+            color: palette[index % palette.count]
+        )
+    }
+}
+
+private func footprintRows(samples: [ProcessSample], limit: Int) -> [ProcessRowModel] {
+    let sorted = ProcessSample.topByFootprint(samples, limit: limit)
+    let maxValue = max(1, sorted.first?.footprint ?? 1)
+    let palette: [Color] = [Theme.purple, Theme.usr, Theme.warn, Theme.key, Theme.sub]
+    return sorted.enumerated().map { index, sample in
+        ProcessRowModel(
+            name: sample.name,
+            value: ByteFormat.string(Double(sample.footprint)),
+            fraction: Double(sample.footprint) / Double(maxValue),
+            color: palette[index % palette.count]
+        )
+    }
+}
+
+private struct FootprintCard: View {
+    let samples: [ProcessSample]
+    let title: String
+    let limit: Int
+
+    var body: some View {
+        PlainCard(padding: 9) {
+            VStack(alignment: .leading, spacing: 0) {
+                SectionHeader(title: title, right: "占用")
+                ProcessList(rows: footprintRows(samples: samples, limit: limit))
+            }
         }
     }
 }
@@ -1162,7 +1324,7 @@ struct DiskPage: View {
             PlainCard(padding: 9) {
                 VStack(alignment: .leading, spacing: 0) {
                     SectionHeader(
-                        title: "启动卷 · \(disk.name.isEmpty ? "Macintosh HD" : disk.name)",
+                        title: disk.total > 0 ? "监控卷 · \(disk.name)" : "监控卷不可用",
                         right: "实时采样 · 60 秒缓存"
                     )
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -1170,7 +1332,7 @@ struct DiskPage: View {
                             .font(.system(size: 24, weight: .bold))
                             .foregroundStyle(Theme.front)
                             .monospacedDigit()
-                        + Text(disk.total > 0 ? " 可用 / \(ByteFormat.compact(Double(disk.total)))" : " 等待采样")
+                        + Text(disk.total > 0 ? " 可用 / \(ByteFormat.compact(Double(disk.total)))" : " 请检查磁盘连接或切换监控卷")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Theme.sub)
                         Spacer(minLength: 4)
@@ -1187,10 +1349,10 @@ struct DiskPage: View {
                     .padding(.bottom, 4)
 
                     HStack(spacing: 10) {
-                        LegendItem(color: Theme.key, text: "已用 \(ByteFormat.compact(Double(disk.used)))")
-                        LegendItem(color: Theme.soft, text: "可用 \(ByteFormat.compact(Double(disk.available)))")
+                        LegendItem(color: Theme.key, text: disk.total > 0 ? "已用 \(ByteFormat.compact(Double(disk.used)))" : "已用 --")
+                        LegendItem(color: Theme.soft, text: disk.total > 0 ? "可用 \(ByteFormat.compact(Double(disk.available)))" : "可用 --")
                         Spacer()
-                        Text("已用比例 \(ByteFormat.percent(disk.usedRatio * 100))")
+                        Text(disk.total > 0 ? "已用比例 \(ByteFormat.percent(disk.usedRatio * 100))" : "已用比例 --")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.sub)
                     }
@@ -1206,7 +1368,7 @@ struct DiskPage: View {
                         .init(label: "总容量", value: disk.total > 0 ? ByteFormat.string(Double(disk.total)) : "--"),
                         .init(label: "可用空间", value: disk.total > 0 ? ByteFormat.string(Double(disk.available)) : "--", color: Theme.key),
                         .init(label: "已用空间", value: disk.total > 0 ? ByteFormat.string(Double(disk.used)) : "--"),
-                        .init(label: "已用比例", value: ByteFormat.percent(disk.usedRatio * 100)),
+                        .init(label: "已用比例", value: disk.total > 0 ? ByteFormat.percent(disk.usedRatio * 100) : "--"),
                         .init(label: "刷新间隔", value: "60 秒"),
                     ])
                 }
@@ -1215,7 +1377,7 @@ struct DiskPage: View {
             PlainCard(padding: 9) {
                 VStack(alignment: .leading, spacing: 2) {
                     SectionHeader(title: "采样范围")
-                    Text("当前仅采集启动卷容量与可用空间；磁盘读写速率、SMART 与温度未纳入本版本。")
+                    Text("仅采集所选卷的容量与可用空间。在「偏好设置 › 系统监控」中可切换监控卷。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.sub)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1230,6 +1392,7 @@ struct NetworkPage: View {
 
     var body: some View {
         let net = state.snapshot.network
+        let unit = state.preferences.monitor.network
         VStack(alignment: .leading, spacing: 7) {
             PlainCard(padding: 9) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -1238,7 +1401,7 @@ struct NetworkPage: View {
                         right: net.ipv4.isEmpty ? "无 IPv4 地址" : net.ipv4
                     )
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(state.hasSample ? ByteFormat.rate(net.downPerSecond) : "--")
+                        Text(state.hasSample ? unit.rate(net.downPerSecond) : "--")
                             .font(.system(size: 24, weight: .bold))
                             .foregroundStyle(Theme.front)
                             .monospacedDigit()
@@ -1247,10 +1410,12 @@ struct NetworkPage: View {
                             .foregroundStyle(Theme.sub)
                         Spacer(minLength: 4)
                         HStack(spacing: 8) {
-                            LegendItem(color: Theme.usr, text: "下载 \(ByteFormat.rate(net.downPerSecond))")
-                            LegendItem(color: Theme.sys, text: "上传 \(ByteFormat.rate(net.upPerSecond))")
+                            LegendItem(color: Theme.usr, text: "下载 \(unit.rate(net.downPerSecond))")
+                            LegendItem(color: Theme.sys, text: "上传 \(unit.rate(net.upPerSecond))")
                         }
                     }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
                     .padding(.bottom, 4)
 
                     TrendChart(
@@ -1270,9 +1435,19 @@ struct NetworkPage: View {
             }
 
             PlainCard(padding: 9) {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionHeader(title: "网络带宽 Top 5", right: "下载 / 上传")
+                    ProcessList(
+                        rows: networkRows(samples: state.processes, unit: unit, limit: 5),
+                        emptyText: state.processes.isEmpty ? "等待网络采样…" : "当前无活跃带宽占用"
+                    )
+                }
+            }
+
+            PlainCard(padding: 9) {
                 VStack(alignment: .leading, spacing: 2) {
                     SectionHeader(title: "采样范围")
-                    Text("上下行速率按两次采样间的接口字节差计算。Wi‑Fi 信号、网关延迟与连接列表未纳入本版本。")
+                    Text("进程带宽通过系统 nettop 统计外部接口（排除回环，经本地代理的流量归入代理进程），仅在面板打开时每 2 秒刷新。Wi‑Fi 信号与连接列表未纳入本版本。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.sub)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1294,212 +1469,5 @@ extension AppState {
             return tokens[appleIndex + 1]
         }
         return tokens.first ?? "本机"
-    }
-}
-
-// MARK: - Settings sheet
-
-struct SettingsView: View {
-    @ObservedObject var state: AppState
-    var onOpenOverview: () -> Void
-    var onQuit: () -> Void
-    var onClose: () -> Void
-
-    private let moduleIcons: [ModuleID: String] = [
-        .shot: "camera.viewfinder",
-        .cpu: "cpu",
-        .mem: "memorychip",
-        .ssd: "internaldrive",
-        .net: "network",
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            quickPresets
-                .padding(.top, 11)
-                .padding(.bottom, 8)
-            moduleRows
-            footer
-                .padding(.top, 8)
-                .padding(.bottom, 2)
-                .overlay(alignment: .top) {
-                    Rectangle().fill(Theme.line).frame(height: 1)
-                }
-                .padding(.top, 6)
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 13)
-        .frame(width: 426)
-        .background(
-            RoundedRectangle(cornerRadius: 19, style: .continuous)
-                .fill(Theme.sheet)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 19, style: .continuous)
-                .strokeBorder(Theme.line.opacity(0.55), lineWidth: 0.8)
-        )
-    }
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            Text("菜单栏设置")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Theme.front)
-            BadgeText(text: "\(state.config.entryCount) 个位置")
-            Text(state.barWidth > 0 ? "宽 \(state.barWidth)px" : "\(state.config.barModuleCount) 个模块")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Theme.sub)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(Capsule().fill(Theme.soft))
-            Spacer(minLength: 4)
-            modeButton(title: state.config.compact ? "微排" : "横排", active: state.config.compact) {
-                var next = state.config
-                next.compact.toggle()
-                state.config = next
-            }
-            modeButton(title: state.config.colorTint ? "微彩" : "单色", active: state.config.colorTint) {
-                var next = state.config
-                next.colorTint.toggle()
-                state.config = next
-            }
-            HoverButton(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.sub)
-                    .frame(width: 24, height: 24)
-            }
-        }
-    }
-
-    private func modeButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        HoverButton(
-            action: action,
-            baseBackground: active ? Theme.tint : .clear,
-            hoverBackground: active ? Theme.tint : Theme.soft,
-            cornerRadius: 7
-        ) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(active ? Theme.key : Theme.sub)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-        }
-    }
-
-    private var quickPresets: some View {
-        HStack(spacing: 4) {
-            ForEach(Config.presets) { preset in
-                HoverButton(
-                    action: { state.applyPreset(preset) },
-                    baseBackground: Theme.tint,
-                    hoverBackground: Theme.key.opacity(0.18),
-                    cornerRadius: 7
-                ) {
-                    Text(preset.title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.key)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-            }
-        }
-    }
-
-    private var moduleRows: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(ModuleID.allCases.enumerated()), id: \.element) { index, module in
-                HStack(spacing: 10) {
-                    Image(systemName: moduleIcons[module] ?? "circle")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Theme.front)
-                        .frame(width: 22)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(module.title)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(Theme.front)
-                        Text(liveDescription(for: module))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.sub)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    placementControl(for: module)
-                }
-                .frame(minHeight: 52)
-                .overlay(alignment: .top) {
-                    if index > 0 {
-                        Rectangle().fill(Theme.line).frame(height: 1)
-                    }
-                }
-            }
-        }
-    }
-
-    private func placementControl(for module: ModuleID) -> some View {
-        HStack(spacing: 1) {
-            ForEach(Placement.allCases, id: \.rawValue) { placement in
-                let active = state.config[module] == placement
-                Button {
-                    state.setPlacement(placement, for: module)
-                } label: {
-                    Text(placement.title)
-                        .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                        .foregroundStyle(active ? Theme.key : Theme.front.opacity(0.8))
-                        .frame(width: 50, height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(active ? Theme.face : .clear)
-                        )
-                        .shadow(color: active ? Color.black.opacity(0.14) : .clear, radius: 1.5, x: 0, y: 1)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(2.5)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.soft))
-    }
-
-    private func liveDescription(for module: ModuleID) -> String {
-        let snap = state.snapshot
-        switch module {
-        case .shot:
-            return "区域与贴图"
-        case .cpu:
-            return "整机 \(state.hasSample ? ByteFormat.percent(snap.cpu.active) : "--")"
-        case .mem:
-            return snap.memory.total > 0 ? "已用 \(ByteFormat.string(Double(snap.memory.used)))" : "内存"
-        case .ssd:
-            return snap.disk.total > 0 ? "可用 \(ByteFormat.string(Double(snap.disk.available)))" : "SSD"
-        case .net:
-            return "下载 \(ByteFormat.rate(snap.network.downPerSecond))"
-        }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 6) {
-            Text(state.config.entryCount == 0 ? "全部隐藏 · 重新打开应用可找回" : "点击顶栏图标打开监控弹窗")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.sub)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            HoverButton(action: onOpenOverview) {
-                Text("打开概览")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Theme.key)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-            }
-            HoverButton(action: onQuit) {
-                Text("退出")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Theme.key)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-            }
-        }
     }
 }

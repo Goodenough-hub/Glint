@@ -42,7 +42,7 @@ public enum PanelPage: String, Equatable, Sendable, CaseIterable {
     case home, shot, cpu, mem, ssd, net
 
     public init?(entryID: String) {
-        if entryID == "home" {
+        if entryID == "home" || (entryID.hasPrefix("home.") && ModuleID(rawValue: String(entryID.dropFirst(5))) != nil) {
             self = .home
         } else if let module = ModuleID(rawValue: entryID) {
             self = PanelPage(module: module)
@@ -89,11 +89,11 @@ public struct MenuEntry: Equatable, Sendable, Identifiable {
     public let kind: Kind
     public let modules: [ModuleID]
 
-    public var id: String {
-        switch kind {
-        case .combined: return "home"
-        case .single(let module): return module.rawValue
-        }
+    public let id: String
+
+    // 系统记住的是按钮所在的槽位，调整模块顺序时不应跟着内容换名。
+    package static func autosaveName(bundleID: String, slot: Int) -> String {
+        "\(bundleID).status.\(slot)"
     }
 
     public var page: PanelPage {
@@ -106,6 +106,16 @@ public struct MenuEntry: Equatable, Sendable, Identifiable {
     public init(kind: Kind, modules: [ModuleID]) {
         self.kind = kind
         self.modules = modules
+        switch kind {
+        case .combined: id = "home"
+        case .single(let module): id = module.rawValue
+        }
+    }
+
+    fileprivate init(group: [ModuleID], first: Bool) {
+        kind = .combined
+        modules = group
+        id = first ? "home" : "home.\(group[0].rawValue)"
     }
 }
 
@@ -117,6 +127,8 @@ public struct Config: Codable, Equatable, Sendable {
     public var net: Placement
     public var compact: Bool
     public var colorTint: Bool
+    public private(set) var order = ModuleID.allCases
+    private var hiddenIndependent: Set<ModuleID> = []
 
     public init(
         shot: Placement = .combined,
@@ -134,6 +146,44 @@ public struct Config: Codable, Equatable, Sendable {
         self.net = net
         self.compact = compact
         self.colorTint = colorTint
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            shot: try values.decode(Placement.self, forKey: .shot),
+            cpu: try values.decode(Placement.self, forKey: .cpu),
+            mem: try values.decode(Placement.self, forKey: .mem),
+            ssd: try values.decode(Placement.self, forKey: .ssd),
+            net: try values.decode(Placement.self, forKey: .net),
+            compact: try values.decode(Bool.self, forKey: .compact),
+            colorTint: try values.decode(Bool.self, forKey: .colorTint)
+        )
+        hiddenIndependent = try values.decodeIfPresent(Set<ModuleID>.self, forKey: .hiddenIndependent) ?? []
+        if let saved = try values.decodeIfPresent([ModuleID].self, forKey: .order) {
+            var seen = Set<ModuleID>()
+            order = (saved + ModuleID.allCases).filter { seen.insert($0).inserted }
+        } else {
+            // 旧布局总把合并入口放在所有独立入口之前。
+            order = ModuleID.allCases.filter { self[$0] == .combined }
+                + ModuleID.allCases.filter { self[$0] != .combined }
+        }
+    }
+
+    public mutating func move(_ module: ModuleID, to index: Int) {
+        guard order.indices.contains(index), let from = order.firstIndex(of: module), from != index else { return }
+        order.remove(at: from)
+        order.insert(module, at: index)
+    }
+
+    public mutating func setVisible(_ visible: Bool, for module: ModuleID) {
+        guard visible == (self[module] == .panelOnly) else { return }
+        if visible {
+            self[module] = hiddenIndependent.remove(module) != nil ? .independent : .combined
+        } else {
+            if self[module] == .independent { hiddenIndependent.insert(module) }
+            self[module] = .panelOnly
+        }
     }
 
     public subscript(module: ModuleID) -> Placement {
@@ -158,14 +208,23 @@ public struct Config: Codable, Equatable, Sendable {
     }
 
     public var menuEntries: [MenuEntry] {
-        let combined = ModuleID.allCases.filter { self[$0] == .combined }
         var entries: [MenuEntry] = []
-        if !combined.isEmpty {
-            entries.append(MenuEntry(kind: .combined, modules: combined))
+        var group: [ModuleID] = []
+        var first = true
+        for module in order {
+            switch self[module] {
+            case .panelOnly: continue
+            case .combined: group.append(module)
+            case .independent:
+                if !group.isEmpty {
+                    entries.append(MenuEntry(group: group, first: first))
+                    group = []
+                    first = false
+                }
+                entries.append(MenuEntry(kind: .single(module), modules: [module]))
+            }
         }
-        for module in ModuleID.allCases where self[module] == .independent {
-            entries.append(MenuEntry(kind: .single(module), modules: [module]))
-        }
+        if !group.isEmpty { entries.append(MenuEntry(group: group, first: first)) }
         return entries
     }
 

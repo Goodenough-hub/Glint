@@ -105,6 +105,17 @@ public struct DiskReading: Equatable, Sendable {
         self.available = available
     }
 
+    public init(name: String, capacity: Int, free: Int?, important: Int64?) {
+        // 部分外接卷的重要用途容量返回 0，即使文件系统仍有可用空间。
+        let bytes = max(Int64(free ?? -1), important ?? -1)
+        guard capacity > 0, bytes >= 0 else {
+            self.init()
+            return
+        }
+        let total = UInt64(capacity)
+        self.init(name: name, total: total, available: min(total, UInt64(bytes)))
+    }
+
     public var used: UInt64 { total > available ? total - available : 0 }
     public var usedRatio: Double {
         total > 0 ? min(1, Double(used) / Double(total)) : 0
@@ -141,14 +152,132 @@ public struct ProcessSample: Equatable, Sendable, Identifiable {
     public var name: String
     public var cpuPercent: Double
     public var footprint: UInt64
+    public var netDownPerSecond: Double
+    public var netUpPerSecond: Double
 
     public var id: Int32 { pid }
+    public var netTotalPerSecond: Double { netDownPerSecond + netUpPerSecond }
 
-    public init(pid: Int32, name: String, cpuPercent: Double, footprint: UInt64) {
+    public init(
+        pid: Int32,
+        name: String,
+        cpuPercent: Double,
+        footprint: UInt64,
+        netDownPerSecond: Double = 0,
+        netUpPerSecond: Double = 0
+    ) {
         self.pid = pid
         self.name = name
         self.cpuPercent = cpuPercent
         self.footprint = footprint
+        self.netDownPerSecond = max(0, netDownPerSecond.isFinite ? netDownPerSecond : 0)
+        self.netUpPerSecond = max(0, netUpPerSecond.isFinite ? netUpPerSecond : 0)
+    }
+
+    public static func topByCPU(_ samples: [Self], limit: Int) -> ArraySlice<Self> {
+        samples.sorted {
+            if $0.cpuPercent != $1.cpuPercent { return $0.cpuPercent > $1.cpuPercent }
+            return $0.pid < $1.pid
+        }.prefix(limit)
+    }
+
+    public static func topByFootprint(_ samples: [Self], limit: Int) -> ArraySlice<Self> {
+        samples.sorted {
+            if $0.footprint != $1.footprint { return $0.footprint > $1.footprint }
+            return $0.pid < $1.pid
+        }.prefix(limit)
+    }
+
+    public static func topByNetwork(_ samples: [Self], limit: Int) -> ArraySlice<Self> {
+        samples
+            .filter { $0.netTotalPerSecond > 0 }
+            .sorted {
+                if $0.netTotalPerSecond != $1.netTotalPerSecond { return $0.netTotalPerSecond > $1.netTotalPerSecond }
+                if $0.netDownPerSecond != $1.netDownPerSecond { return $0.netDownPerSecond > $1.netDownPerSecond }
+                return $0.pid < $1.pid
+            }
+            .prefix(limit)
+    }
+}
+
+public enum ProcessNetworkCounter {
+    public struct Entry: Equatable, Sendable {
+        public var name: String
+        public var down: UInt64
+        public var up: UInt64
+        public var start: UInt64?
+
+        public init(name: String, down: UInt64, up: UInt64, start: UInt64? = nil) {
+            self.name = name
+            self.down = down
+            self.up = up
+            self.start = start
+        }
+    }
+
+    public struct Rate: Equatable, Sendable {
+        public var name: String
+        public var downPerSecond: Double
+        public var upPerSecond: Double
+
+        public init(name: String, downPerSecond: Double, upPerSecond: Double) {
+            self.name = name
+            self.downPerSecond = downPerSecond
+            self.upPerSecond = upPerSecond
+        }
+    }
+
+    /// 解析 `nettop -P -L 1 -s 1 -x -n -t external -J bytes_in,bytes_out` 的 CSV 输出。
+    public static func parse(csv: String) -> [Int32: Entry] {
+        var result: [Int32: Entry] = [:]
+        for rawLine in csv.split(whereSeparator: \.isNewline) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix(",") { continue }
+            if line.hasSuffix(",") { line.removeLast() }
+            let fields = line.split(separator: ",", omittingEmptySubsequences: false)
+            guard fields.count >= 3,
+                  let down = UInt64(fields[fields.count - 2]),
+                  let up = UInt64(fields[fields.count - 1]) else { continue }
+            let label = fields.dropLast(2).joined(separator: ",")
+            guard let dot = label.lastIndex(of: "."),
+                  let pid = Int32(label[label.index(after: dot)...]), pid > 0 else { continue }
+            let name = String(label[..<dot])
+            guard !name.isEmpty else { continue }
+            if var existing = result[pid] {
+                existing.down &+= down
+                existing.up &+= up
+                result[pid] = existing
+            } else {
+                result[pid] = Entry(name: name, down: down, up: up)
+            }
+        }
+        return result
+    }
+
+    public static func rates(
+        current: [Int32: Entry],
+        previous: [Int32: Entry],
+        elapsed: TimeInterval
+    ) -> [Int32: Rate] {
+        guard elapsed > 0 else { return [:] }
+        var result: [Int32: Rate] = [:]
+        for (pid, cur) in current {
+            guard let prev = previous[pid] else { continue }
+            // 优先比较进程启动时间；拿不到启动时间（如系统守护进程）时退回核对进程名前缀防 PID 复用。
+            let sameProcess: Bool
+            if let curStart = cur.start, let prevStart = prev.start {
+                sameProcess = curStart == prevStart
+            } else {
+                sameProcess = cur.name == prev.name
+            }
+            guard sameProcess, cur.down >= prev.down, cur.up >= prev.up else { continue }
+            result[pid] = Rate(
+                name: cur.name,
+                downPerSecond: Double(cur.down - prev.down) / elapsed,
+                upPerSecond: Double(cur.up - prev.up) / elapsed
+            )
+        }
+        return result
     }
 }
 
@@ -296,7 +425,7 @@ public enum ByteFormat {
         return "\(Int(clamped.rounded()))%"
     }
 
-    private static func format(_ value: Double) -> String {
+    static func format(_ value: Double) -> String {
         if value >= 100 {
             return String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), value)
         }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Darwin
 import GlintCore
@@ -10,20 +11,27 @@ final class SystemMonitor {
     private var timer: DispatchSourceTimer?
     private var processTimer: DispatchSourceTimer?
     private var foreground = false
-    private var interval: TimeInterval = 5
+    private var preferences = MonitorPreferences()
+    private var reduceFrequency = true
+    private var interval: TimeInterval?
+    private var volumeObserver: AnyCancellable?
     private var cpuName = ""
     private var previousCPU: CPUTicks?
     private var previousCores: [CPUTicks] = []
     private var previousNetwork: (interface: String, down: UInt64, up: UInt64)?
     private var previousNetworkTime: TimeInterval?
     private var cachedDisk = DiskReading()
-    private var lastDiskSample: TimeInterval = 0
+    private var lastDiskSample = Date.distantPast
     private var previousProcessCPU: [Int32: (start: UInt64, total: UInt64)] = [:]
+    private var previousProcessNet: [Int32: ProcessNetworkCounter.Entry] = [:]
     private var previousProcessTime: TimeInterval = 0
-    private var sampleCount = 0
+    private var needsBaseline = true
 
     init() {
-        cpuName = Self.sysctlString("machdep.cpu.brand_string")
+        volumeObserver = LocalVolume.changes.receive(on: queue).sink { [weak self] _ in
+            guard let self, self.timer != nil, self.preferences.volumeID != "/" else { return }
+            self.refreshDisk()
+        }
     }
 
     deinit {
@@ -31,12 +39,25 @@ final class SystemMonitor {
         processTimer?.cancel()
     }
 
+    func configure(_ preferences: MonitorPreferences, lowPower: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let volumeChanged = self.preferences.volumeID != preferences.volumeID
+            self.preferences = preferences
+            self.reduceFrequency = lowPower
+            guard self.timer != nil else { return }
+            self.scheduleTimer()
+            if volumeChanged { self.refreshDisk() }
+        }
+    }
+
     func start() {
         queue.async { [weak self] in
             guard let self else { return }
             self.cpuName = Self.sysctlString("machdep.cpu.brand_string")
-            self.sample(resetBaseline: true)
-            self.scheduleTimer(firstDelay: 0.6)
+            self.needsBaseline = true
+            self.lastDiskSample = .distantPast
+            self.sample()
         }
     }
 
@@ -54,24 +75,30 @@ final class SystemMonitor {
             guard let self else { return }
             if self.foreground == visible { return }
             self.foreground = visible
-            self.interval = visible ? 1 : (ProcessInfo.processInfo.isLowPowerModeEnabled ? 10 : 5)
+            guard self.timer != nil else { return }
             self.scheduleTimer()
             if visible {
                 self.sample()
+                // 打开面板立即建立进程与带宽基线，0.6 秒后的首轮即可显示速率与 CPU%。
+                self.sampleProcesses()
                 self.scheduleProcessTimer()
             } else {
                 self.processTimer?.cancel()
                 self.processTimer = nil
                 self.previousProcessCPU.removeAll(keepingCapacity: false)
+                self.previousProcessNet.removeAll(keepingCapacity: false)
+                self.previousProcessTime = 0
             }
         }
     }
 
     func refreshNow() {
         queue.async { [weak self] in
-            self?.sample()
-            if self?.foreground == true {
-                self?.sampleProcesses()
+            guard let self, self.timer != nil else { return }
+            if !self.needsBaseline { self.scheduleTimer() }
+            self.sample()
+            if self.foreground {
+                self.sampleProcesses()
             }
         }
     }
@@ -79,16 +106,24 @@ final class SystemMonitor {
     func resetBaseline() {
         queue.async { [weak self] in
             guard let self else { return }
+            self.needsBaseline = true
             self.previousCPU = nil
             self.previousCores = []
             self.previousNetwork = nil
             self.previousNetworkTime = nil
             self.previousProcessCPU.removeAll(keepingCapacity: false)
+            self.previousProcessNet.removeAll(keepingCapacity: false)
             self.previousProcessTime = 0
         }
     }
 
     private func scheduleTimer(firstDelay: TimeInterval? = nil) {
+        let interval = preferences.interval(
+            foreground: foreground,
+            lowPower: reduceFrequency && ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        if timer != nil, self.interval == interval, firstDelay == nil { return }
+        self.interval = interval
         timer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + (firstDelay ?? interval), repeating: interval, leeway: .milliseconds(150))
@@ -107,21 +142,22 @@ final class SystemMonitor {
         self.processTimer = timer
     }
 
-    private func sample(resetBaseline: Bool = false) {
-        if ProcessInfo.processInfo.isLowPowerModeEnabled && !foreground && interval < 10 {
-            interval = 10
-            scheduleTimer()
-        }
-
+    private func sample() {
         let now = Date()
-        let uptime = ProcessInfo.processInfo.systemUptime
         let cpu = readCPU()
         let cores = readPerCoreCPU()
+        let network = readNetwork(now: now)
+        // CPU 和网络速率都需要两次计数。启动或唤醒后的第一轮只建立基线。
+        if needsBaseline {
+            needsBaseline = false
+            scheduleTimer(firstDelay: 0.6)
+            return
+        }
+        let uptime = ProcessInfo.processInfo.systemUptime
         let memory = readMemory()
-        let network = readNetwork(now: now, reset: resetBaseline)
-        if resetBaseline || now.timeIntervalSince1970 - lastDiskSample >= 60 {
+        if now.timeIntervalSince(lastDiskSample) >= 60 {
             cachedDisk = readDisk()
-            lastDiskSample = now.timeIntervalSince1970
+            lastDiskSample = now
         }
 
         var loads = [Double](repeating: 0, count: 3)
@@ -139,7 +175,6 @@ final class SystemMonitor {
             network: network,
             sampledAt: now
         )
-        sampleCount += 1
         DispatchQueue.main.async { [weak self] in
             self?.onSnapshot?(snapshot)
         }
@@ -202,7 +237,7 @@ final class SystemMonitor {
         guard previousCores.count == ticks.count else {
             return ticks.map { _ in CPULoad.zero }
         }
-        return zip(previousCores, ticks).map { $0.delta(from: $1) ?? .zero }
+        return zip(ticks, previousCores).map { $0.delta(from: $1) ?? .zero }
     }
 
     private func readMemory() -> MemoryReading {
@@ -269,23 +304,25 @@ final class SystemMonitor {
         return Int(level)
     }
 
+    private func refreshDisk() {
+        lastDiskSample = .distantPast
+        sample()
+    }
+
     private func readDisk() -> DiskReading {
-        let url = URL(fileURLWithPath: "/")
+        guard let volume = LocalVolume.selected(id: preferences.volumeID) else { return DiskReading() }
         let keys: Set<URLResourceKey> = [
-            .volumeNameKey,
             .volumeTotalCapacityKey,
             .volumeAvailableCapacityForImportantUsageKey,
             .volumeAvailableCapacityKey,
         ]
-        guard let values = try? url.resourceValues(forKeys: keys) else { return DiskReading() }
-        let total = UInt64(max(0, values.volumeTotalCapacity ?? 0))
-        let important = values.volumeAvailableCapacityForImportantUsage ?? 0
-        let basic = Int64(values.volumeAvailableCapacity ?? 0)
-        let available = UInt64(max(0, important > 0 ? important : basic))
+        guard let values = try? volume.url.resourceValues(forKeys: keys),
+              let capacity = values.volumeTotalCapacity else { return DiskReading() }
         return DiskReading(
-            name: values.volumeName ?? "Macintosh HD",
-            total: total,
-            available: min(total, available)
+            name: volume.name,
+            capacity: capacity,
+            free: values.volumeAvailableCapacity,
+            important: values.volumeAvailableCapacityForImportantUsage
         )
     }
 
@@ -328,7 +365,7 @@ final class SystemMonitor {
         return result
     }
 
-    private func readNetwork(now: Date, reset: Bool) -> NetworkReading {
+    private func readNetwork(now: Date) -> NetworkReading {
         var interfaces: [(name: String, ipv4: String, up: Bool, down: UInt64, upBytes: UInt64)] = []
         let counters64 = readInterfaceCounters64()
         var list: UnsafeMutablePointer<ifaddrs>?
@@ -376,7 +413,7 @@ final class SystemMonitor {
         let currentTime = now.timeIntervalSinceReferenceDate
         var downRate = 0.0
         var upRate = 0.0
-        if !reset, let previous = previousNetwork, previous.interface == preferred.name,
+        if let previous = previousNetwork, previous.interface == preferred.name,
            let lastTime = previousNetworkTime, currentTime > lastTime {
             let dt = currentTime - lastTime
             let downDelta = preferred.down >= previous.down ? preferred.down - previous.down : 0
@@ -410,6 +447,8 @@ final class SystemMonitor {
         let limit = min(Int(count), pids.count)
 
         var nextCPU: [Int32: (start: UInt64, total: UInt64)] = [:]
+        var startsByPID: [Int32: UInt64] = [:]
+        var namesByPID: [Int32: String] = [:]
         var samples: [ProcessSample] = []
         samples.reserveCapacity(limit)
 
@@ -426,21 +465,7 @@ final class SystemMonitor {
             }
             guard result == 0 else { continue }
 
-            var nameBuffer = [CChar](repeating: 0, count: 256)
-            let nameLength = nameBuffer.withUnsafeMutableBytes { buffer in
-                proc_name(pid, buffer.baseAddress, UInt32(buffer.count))
-            }
-            var name = nameLength > 0 ? String(cString: nameBuffer) : ""
-            if name.isEmpty {
-                var pathBuffer = [CChar](repeating: 0, count: 1024)
-                let pathLength = pathBuffer.withUnsafeMutableBytes { buffer in
-                    proc_pidpath(pid, buffer.baseAddress, UInt32(buffer.count))
-                }
-                if pathLength > 0 {
-                    name = URL(fileURLWithPath: String(cString: pathBuffer)).lastPathComponent
-                }
-            }
-            guard !name.isEmpty else { continue }
+            guard let name = Self.processName(pid: pid) else { continue }
 
             let totalCPU = info.ri_user_time &+ info.ri_system_time
             let start = info.ri_proc_start_abstime
@@ -451,6 +476,8 @@ final class SystemMonitor {
                 cpuPercent = delta / (elapsed * 1_000_000_000) * 100
             }
             nextCPU[pid] = (start: start, total: totalCPU)
+            startsByPID[pid] = start
+            namesByPID[pid] = name
             samples.append(ProcessSample(
                 pid: pid,
                 name: name,
@@ -459,19 +486,98 @@ final class SystemMonitor {
             ))
         }
 
+        var currentNet = Self.readProcessNetworkCounters()
+        for (pid, entry) in currentNet {
+            if let start = startsByPID[pid] {
+                var updated = entry
+                updated.start = start
+                if let fullName = namesByPID[pid] { updated.name = fullName }
+                currentNet[pid] = updated
+            } else if let fullName = Self.processName(pid: pid) {
+                var updated = entry
+                updated.name = fullName
+                currentNet[pid] = updated
+            }
+        }
+        let netRates = ProcessNetworkCounter.rates(current: currentNet, previous: previousProcessNet, elapsed: elapsed)
+        if !netRates.isEmpty {
+            var indexByPID: [Int32: Int] = [:]
+            indexByPID.reserveCapacity(samples.count)
+            for (index, sample) in samples.enumerated() {
+                indexByPID[sample.pid] = index
+            }
+            for (pid, rate) in netRates {
+                if let idx = indexByPID[pid] {
+                    samples[idx].netDownPerSecond = rate.downPerSecond
+                    samples[idx].netUpPerSecond = rate.upPerSecond
+                } else {
+                    // 无权读取 rusage 的系统守护进程（如 mDNSResponder）仍保留其真实带宽读数。
+                    samples.append(ProcessSample(
+                        pid: pid,
+                        name: rate.name,
+                        cpuPercent: 0,
+                        footprint: 0,
+                        netDownPerSecond: rate.downPerSecond,
+                        netUpPerSecond: rate.upPerSecond
+                    ))
+                }
+            }
+        }
+
         previousProcessCPU = nextCPU
+        previousProcessNet = currentNet
         previousProcessTime = now
 
-        let topCPU = samples.sorted { $0.cpuPercent > $1.cpuPercent }.prefix(10)
-        let topMemory = samples.sorted { $0.footprint > $1.footprint }.prefix(10)
+        let topCPU = ProcessSample.topByCPU(samples, limit: 10)
+        let topMemory = ProcessSample.topByFootprint(samples, limit: 10)
+        let topNetwork = ProcessSample.topByNetwork(samples, limit: 10)
         var merged: [ProcessSample] = []
         var seen = Set<Int32>()
-        for sample in topCPU + topMemory where seen.insert(sample.pid).inserted {
+        for sample in topCPU + topMemory + topNetwork where seen.insert(sample.pid).inserted {
             merged.append(sample)
         }
         DispatchQueue.main.async { [weak self] in
             self?.onProcesses?(merged)
         }
+    }
+
+    private static func processName(pid: Int32) -> String? {
+        var nameBuffer = [CChar](repeating: 0, count: 256)
+        let nameLength = nameBuffer.withUnsafeMutableBytes { buffer in
+            proc_name(pid, buffer.baseAddress, UInt32(buffer.count))
+        }
+        var name = nameLength > 0 ? String(cString: nameBuffer) : ""
+        if name.isEmpty {
+            var pathBuffer = [CChar](repeating: 0, count: 1024)
+            let pathLength = pathBuffer.withUnsafeMutableBytes { buffer in
+                proc_pidpath(pid, buffer.baseAddress, UInt32(buffer.count))
+            }
+            if pathLength > 0 {
+                name = URL(fileURLWithPath: String(cString: pathBuffer)).lastPathComponent
+            }
+        }
+        return name.isEmpty ? nil : name
+    }
+
+    // 用系统自带 nettop 按外部接口统计进程字节数（排除 loopback，避免本地代理重复计费）。
+    private static func readProcessNetworkCounters() -> [Int32: ProcessNetworkCounter.Entry] {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
+        task.arguments = ["-P", "-L", "1", "-s", "1", "-x", "-n", "-t", "external", "-J", "bytes_in,bytes_out"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+        } catch {
+            return [:]
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else {
+            return [:]
+        }
+        return ProcessNetworkCounter.parse(csv: text)
     }
 
     private static func sysctlString(_ name: String) -> String {

@@ -2,11 +2,6 @@ import AppKit
 import SwiftUI
 import GlintCore
 
-final class SettingsPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-}
-
 final class MenuActionItem: NSMenuItem {
     private let handler: () -> Void
 
@@ -34,7 +29,7 @@ final class MenuActionItem: NSMenuItem {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let state = AppState()
     private let monitor = SystemMonitor()
     private let statusBar = StatusBarController()
@@ -43,9 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let pinManager = PinManager()
     private let captureController: CaptureController
 
-    private var settingsWindow: SettingsPanel?
-    private var settingsHosting: NSHostingView<SettingsView>?
-    private var contextMenuAnchorButton: NSStatusBarButton?
+    private var settingsWindow: SettingsWindow?
+    private weak var contextMenuAnchorButton: NSStatusBarButton?
     private var wakeObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
     private var powerObserver: NSObjectProtocol?
@@ -60,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
+        wirePreferences()
         wireActions()
         wireMonitor()
         wireStatusBar()
@@ -67,7 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wireHotKeys()
 
         state.onConfigChange = { [weak self] _ in
-            self?.refreshStatusBar()
+            guard let self else { return }
+            if self.panelController.isVisible { self.panelController.close() }
+            else { self.refreshStatusBar() }
         }
 
         pinManager.onPinsChanged = { [weak self] pins in
@@ -81,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.start()
         refreshStatusBar()
 
-        if state.config.menuEntries.isEmpty {
+        if state.preferences.general.shouldOpenSettings(layout: state.config) {
             showSettings()
         }
     }
@@ -97,10 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            showSettings()
-        }
-        return true
+        showSettings(settingsWindow?.page ?? .layout)
+        return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -109,22 +104,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Wiring
 
+    private func wirePreferences() {
+        let preferences = state.preferences
+        NSApp.appearance = preferences.general.appearance.appAppearance
+        monitor.configure(preferences.monitor, lowPower: preferences.general.lowPower)
+        pinManager.preferences = preferences.pin
+        preferences.onGeneralChange = { [weak self] old, new in
+            if old.appearance != new.appearance { NSApp.appearance = new.appearance.appAppearance }
+            if let self, old.lowPower != new.lowPower {
+                self.monitor.configure(self.state.preferences.monitor, lowPower: new.lowPower)
+            }
+        }
+        preferences.onMonitorChange = { [weak self] settings in
+            guard let self else { return }
+            self.monitor.configure(settings, lowPower: self.state.preferences.general.lowPower)
+            self.refreshStatusBar()
+        }
+        preferences.onPinChange = { [weak self] settings in
+            self?.pinManager.preferences = settings
+        }
+    }
+
     private func wireActions() {
         state.actions = PaletteActions(
-            captureRegion: { [weak self] in
-                self?.panelController.close()
-                self?.captureController.captureRegion()
+            capture: { [weak self] action in
+                guard let self else { return }
+                if action != .pinClipboard { self.panelController.close() }
+                self.captureController.perform(action)
             },
-            captureWindow: { [weak self] in
-                self?.panelController.close()
-                self?.captureController.captureWindow()
-            },
-            captureScreen: { [weak self] in
-                self?.panelController.close()
-                self?.captureController.captureScreen()
-            },
-            pinFromClipboard: { [weak self] in
-                self?.captureController.pinFromClipboard()
+            openHotKeys: { [weak self] in
+                self?.showSettings(.shortcuts)
             },
             openSettings: { [weak self] in
                 self?.showSettings()
@@ -143,6 +152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             refreshNow: { [weak self] in
                 self?.monitor.refreshNow()
+            },
+            quit: {
+                NSApp.terminate(nil)
             }
         )
     }
@@ -176,34 +188,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func wireHotKeys() {
-        hotKeys.onAction = { [weak self] action in
+        hotKeys.onAction = state.actions.capture
+        hotKeys.onChange = { [weak self] in
             guard let self else { return }
-            switch action {
-            case .region:
-                self.panelController.close()
-                self.captureController.captureRegion()
-            case .screen:
-                self.panelController.close()
-                self.captureController.captureScreen()
-            case .pinClipboard:
-                self.captureController.pinFromClipboard()
-            }
+            self.state.shortcuts = Dictionary(uniqueKeysWithValues: CaptureAction.allCases.map {
+                ($0, self.hotKeys.label(for: $0))
+            })
+            self.state.hotkeyError = self.hotKeys.errorMessage
         }
         hotKeys.registerDefaults()
-        if !hotKeys.registrationErrors.isEmpty {
-            let descriptions = hotKeys.registrationErrors
-                .sorted { $0.key.rawValue < $1.key.rawValue }
-                .map { "\(hotKeyName($0.key))（状态 \($0.value)）" }
-            state.hotkeyError = descriptions.joined(separator: "、") + " 被其他应用占用"
-        }
-    }
-
-    private func hotKeyName(_ action: HotKeyCenter.Action) -> String {
-        switch action {
-        case .region: return "区域截图 ⌥⇧S"
-        case .screen: return "当前屏截图 ⌥⇧F"
-        case .pinClipboard: return "剪贴板贴图 ⌘⇧V"
-        }
     }
 
     private func observeSystemNotifications() {
@@ -214,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             self?.monitor.resetBaseline()
+            self?.captureController.prepareForSleep()
         }
         wakeObserver = workspaceCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -243,12 +237,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             snapshot: state.snapshot,
             history: state.history,
             config: state.config,
-            expandedID: panelController.isVisible ? panelController.visibleEntryID : nil
+            expandedID: panelController.isVisible ? panelController.visibleEntryID : nil,
+            monitor: state.preferences.monitor
         )
-        let width = Int(ceil(statusBar.totalWidth))
-        if state.barWidth != width {
-            state.barWidth = width
-        }
     }
 
     private func togglePanel(entry: MenuEntry, button: NSStatusBarButton) {
@@ -278,22 +269,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        menu.addItem(MenuActionItem(title: "区域截图", keyEquivalent: "s", modifiers: [.option, .shift]) { [weak self] in
-            self?.panelController.close()
-            self?.captureController.captureRegion()
-        })
-        menu.addItem(MenuActionItem(title: "窗口截图") { [weak self] in
-            self?.panelController.close()
-            self?.captureController.captureWindow()
-        })
-        menu.addItem(MenuActionItem(title: "当前屏截图", keyEquivalent: "f", modifiers: [.option, .shift]) { [weak self] in
-            self?.panelController.close()
-            self?.captureController.captureScreen()
-        })
-        menu.addItem(.separator())
-        menu.addItem(MenuActionItem(title: "从剪贴板贴图", keyEquivalent: "v", modifiers: [.command, .shift]) { [weak self] in
-            self?.captureController.pinFromClipboard()
-        })
+        for action in CaptureAction.allCases {
+            if action == .pinClipboard { menu.addItem(.separator()) }
+            let (key, flags) = hotKeys.menuKey(for: action)
+            menu.addItem(MenuActionItem(title: action.title, keyEquivalent: key, modifiers: flags) { [weak self] in
+                self?.state.actions.capture(action)
+            })
+        }
         let hasPins = !state.pins.isEmpty
         menu.addItem(MenuActionItem(title: "隐藏 / 显示贴图", enabled: hasPins) { [weak self] in
             self?.pinManager.toggleVisibility()
@@ -307,7 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panelController.close()
             self.openOverview(anchorButton: self.contextMenuAnchorButton)
         })
-        menu.addItem(MenuActionItem(title: "菜单栏设置…", keyEquivalent: ",") { [weak self] in
+        menu.addItem(MenuActionItem(title: "截图快捷键…", handler: state.actions.openHotKeys))
+        menu.addItem(MenuActionItem(title: "偏好设置…", keyEquivalent: ",") { [weak self] in
             self?.showSettings()
         })
         menu.addItem(.separator())
@@ -321,58 +304,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Settings window
 
-    private func showSettings() {
+    private func showSettings(_ page: SettingsPage = .layout) {
+        if panelController.isVisible { panelController.close() }
         if settingsWindow == nil {
-            buildSettingsWindow()
+            let window = SettingsWindow(state: state, hotKeys: hotKeys, page: page)
+            window.delegate = self
+            window.center()
+            settingsWindow = window
         }
         guard let window = settingsWindow else { return }
-        window.center()
+        window.page = page
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func buildSettingsWindow() {
-        let view = SettingsView(
-            state: state,
-            onOpenOverview: { [weak self] in
-                guard let self else { return }
-                self.closeSettings()
-                self.openOverview(anchorButton: nil)
-            },
-            onQuit: {
-                NSApp.terminate(nil)
-            },
-            onClose: { [weak self] in
-                self?.closeSettings()
-            }
-        )
-        let hosting = NSHostingView(rootView: view)
-        hosting.sizingOptions = [.intrinsicContentSize]
-        hosting.layoutSubtreeIfNeeded()
-        let fitting = hosting.fittingSize
-        let width: CGFloat = 426
-        let height = max(200, ceil(fitting.height))
-        let window = SettingsPanel(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = true
-        window.level = .floating
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.hidesOnDeactivate = false
-        window.isReleasedWhenClosed = false
-        window.isMovableByWindowBackground = false
-        window.contentView = hosting
-        window.setContentSize(NSSize(width: width, height: height))
-        settingsHosting = hosting
-        settingsWindow = window
-    }
-
-    private func closeSettings() {
-        settingsWindow?.orderOut(nil)
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? SettingsWindow, window === settingsWindow else { return }
+        window.contentView = nil
+        settingsWindow = nil
     }
 }

@@ -7,11 +7,19 @@ final class StatusItemView: NSView {
     private var history = History(capacity: 180)
     private var config = Config()
     private var isExpanded = false
+    private var cells: [Cell] = []
+    private(set) var preferredWidth: CGFloat = 24
+
+    private struct Cell {
+        let module: ModuleID
+        let value: String
+        let upload: String
+        let indent: CGFloat
+        let width: CGFloat
+    }
 
     private static let labelFont = NSFont.systemFont(ofSize: 7, weight: .bold)
     private static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-    private static let unitFont = NSFont.systemFont(ofSize: 8, weight: .semibold)
-    private static let netFont = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold)
     private static let classicFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
 
     private let contentHeight: CGFloat = 22
@@ -40,13 +48,27 @@ final class StatusItemView: NSView {
         snapshot: MetricSnapshot,
         history: History,
         config: Config,
-        isExpanded: Bool
+        isExpanded: Bool,
+        monitor: MonitorPreferences
     ) {
         self.entry = entry
         self.snapshot = snapshot
         self.history = history
         self.config = config
         self.isExpanded = isExpanded
+        cells.removeAll(keepingCapacity: true)
+        var width = horizontalPadding * 2
+        for module in entry.modules {
+            if !cells.isEmpty { width += itemGap * 2 + sepWidth }
+            let cell = makeCell(module, monitor: monitor)
+            cells.append(cell)
+            width += cell.width
+        }
+        width = max(24, ceil(width))
+        if preferredWidth != width {
+            preferredWidth = width
+            invalidateIntrinsicContentSize()
+        }
         needsDisplay = true
     }
 
@@ -54,113 +76,53 @@ final class StatusItemView: NSView {
         entry.kind == .combined && entry.modules.contains(.shot) && entry.modules.contains(.cpu)
     }
 
-    private var visibleModules: [ModuleID] {
-        if fusedShotCPU {
-            return entry.modules.filter { $0 != .shot }
-        }
-        return entry.modules
-    }
-
     private var soloHome: Bool {
-        fusedShotCPU && visibleModules == [.cpu]
+        fusedShotCPU && entry.modules.count == 2
     }
 
     private var horizontalPadding: CGFloat {
         entry.kind == .combined ? 5 : 4
     }
 
-    var preferredWidth: CGFloat {
-        var width = horizontalPadding * 2
-        if config.compact {
-            width += compactModulesWidth
-        } else {
-            width += classicModulesWidth
+    // 同一份字符串用于测量和绘制。常见数值预留固定宽度，超出时再按实际字宽扩展。
+    private func makeCell(_ module: ModuleID, monitor: MonitorPreferences) -> Cell {
+        let compact = config.compact
+        let value: String
+        let baseline: String
+        let indent: CGFloat
+        switch module {
+        case .shot:
+            return Cell(module: module, value: "", upload: "", indent: 0, width: 14)
+        case .cpu:
+            value = history.cpuUser.isEmpty ? "--" : monitor.cpu.text(snapshot.cpu)
+            baseline = monitor.cpu == .split ? "100 / 0%" : "100%"
+            indent = compact ? (soloHome ? 0 : 18 + cellGap) : (fusedShotCPU ? 0 : 18)
+        case .mem:
+            value = monitor.memory.text(snapshot.memory)
+            baseline = monitor.memory == .percentage ? "100%" : "99.9G"
+            indent = compact ? 3 + cellGap : 18
+        case .ssd:
+            value = monitor.disk.text(snapshot.disk)
+            baseline = monitor.disk == .percentage ? "100%" : "99.9G"
+            indent = compact ? 3 + cellGap : 18
+        case .net:
+            let net = snapshot.network
+            let ready = !history.netDown.isEmpty && !net.interface.isEmpty
+            let down = ready ? monitor.network.rate(net.downPerSecond, compact: true) : "--"
+            let up = ready ? monitor.network.rate(net.upPerSecond, compact: true) : "--"
+            let sample = monitor.network == .kilobytes ? "99999K" : "99.9M"
+            if compact {
+                let width = max(textWidth(sample, font: Self.valueFont),
+                                textWidth(down, font: Self.valueFont), textWidth(up, font: Self.valueFont))
+                return Cell(module: module, value: down, upload: up, indent: 0, width: 8 + width + 1)
+            }
+            value = "↓ \(down) ↑ \(up)"
+            baseline = "↓ \(sample) ↑ \(sample)"
+            indent = 0
         }
-        return max(24, ceil(width))
-    }
-
-    private var compactModulesWidth: CGFloat {
-        let modules = visibleModules
-        guard !modules.isEmpty else { return 0 }
-        var width: CGFloat = 0
-        let includeFusedIcon = soloHome
-        for (index, module) in modules.enumerated() {
-            if index > 0 || includeFusedIcon {
-                width += itemGap * 2 + sepWidth
-            }
-            if fusedShotCPU && module == .cpu && !soloHome {
-                width += 14 + itemGap
-            }
-            switch module {
-            case .shot: width += 14
-            case .cpu:
-                if !soloHome { width += 18 + cellGap }
-                width += cpuCellWidth
-            case .mem:
-                width += 3 + cellGap + memoryCellWidth
-            case .ssd:
-                width += 3 + cellGap + diskCellWidth
-            case .net:
-                width += networkCellWidth
-            }
-        }
-        if includeFusedIcon && modules.isEmpty {
-            width += 14
-        }
-        return width
-    }
-
-    private var classicModulesWidth: CGFloat {
-        let modules = visibleModules
-        guard !modules.isEmpty else { return 14 }
-        var width: CGFloat = 0
-        let includeFusedIcon = soloHome
-        for (index, module) in modules.enumerated() {
-            if index > 0 || includeFusedIcon {
-                width += itemGap * 2 + sepWidth
-            }
-            if fusedShotCPU && module == .cpu && !soloHome {
-                width += 14 + itemGap
-            }
-            switch module {
-            case .shot: width += 14
-            case .cpu:
-                if !soloHome && !fusedShotCPU { width += 14 + 4 }
-                width += textWidth("100%", font: Self.classicFont)
-            case .mem:
-                width += 14 + 4 + textWidth("999G", font: Self.classicFont)
-            case .ssd:
-                width += 14 + 4 + textWidth("999G", font: Self.classicFont)
-            case .net:
-                width += 14 + 4 + textWidth("999M", font: Self.classicFont)
-            }
-        }
-        return width
-    }
-
-    private var cpuCellWidth: CGFloat {
-        max(
-            textWidth("CPU", font: Self.labelFont),
-            textWidth("100%", font: Self.valueFont)
-        ) + 1
-    }
-
-    private var memoryCellWidth: CGFloat {
-        max(
-            textWidth("MEM", font: Self.labelFont),
-            textWidth("999.9", font: Self.valueFont) + textWidth("G", font: Self.unitFont)
-        ) + 1
-    }
-
-    private var diskCellWidth: CGFloat {
-        max(
-            textWidth("SSD", font: Self.labelFont),
-            textWidth("999.9", font: Self.valueFont) + textWidth("G", font: Self.unitFont)
-        ) + 1
-    }
-
-    private var networkCellWidth: CGFloat {
-        6 + 2 + textWidth("999M", font: Self.netFont) + 1
+        let font = compact ? Self.valueFont : Self.classicFont
+        let width = max(textWidth(baseline, font: font), textWidth(value, font: font))
+        return Cell(module: module, value: value, upload: "", indent: indent, width: indent + width + 1)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -184,155 +146,66 @@ final class StatusItemView: NSView {
         var x = horizontalPadding
         let y = originY
 
-        if config.compact {
-            drawCompact(in: &x, y: y)
-        } else {
-            drawClassic(in: &x, y: y)
+        for (index, cell) in cells.enumerated() {
+            if index > 0 { drawSeparator(x: &x, y: y) }
+            if cell.module == .shot {
+                if fusedShotCPU {
+                    drawFusedIcon(x: x, y: y + 4, color: Theme.nsFront)
+                } else {
+                    drawShotIcon(x: x, y: y + 4, color: Theme.nsFront)
+                }
+            } else if config.compact {
+                drawCompactModule(cell, x: x, y: y)
+            } else {
+                drawClassicModule(cell, x: x, y: y)
+            }
+            x += cell.width
         }
         context.restoreGState()
     }
 
-    private func drawCompact(in x: inout CGFloat, y: CGFloat) {
-        let modules = visibleModules
-        if soloHome {
-            drawFusedIcon(x: x, y: y + 4, color: Theme.nsFront)
-            x += 14
-            if let first = modules.first {
-                drawSeparator(x: &x, y: y)
-                drawCompactModule(first, x: &x, y: y, first: false)
-            }
-            return
-        }
-        if modules.isEmpty {
-            drawFusedIcon(x: x, y: y + 4, color: Theme.nsFront)
-            x += 14
-            return
-        }
-
-        var drawFusedPrefix = fusedShotCPU
-        for (index, module) in modules.enumerated() {
-            if index > 0 || drawFusedPrefix {
-                drawSeparator(x: &x, y: y)
-            }
-            if fusedShotCPU && module == .cpu {
-                if drawFusedPrefix {
-                    drawFusedIcon(x: x, y: y + 4, color: Theme.nsFront)
-                    x += 14
-                    drawFusedPrefix = false
-                    drawSeparator(x: &x, y: y)
-                }
-            }
-            drawCompactModule(module, x: &x, y: y, first: index == 0)
-        }
-    }
-
-    private func drawCompactModule(_ module: ModuleID, x: inout CGFloat, y: CGFloat, first: Bool) {
-        switch module {
-        case .shot:
-            drawShotIcon(x: x, y: y + 4, color: Theme.nsFront)
-            x += 14
+    private func drawCompactModule(_ cell: Cell, x: CGFloat, y: CGFloat) {
+        let label: String
+        switch cell.module {
+        case .shot: return
         case .cpu:
-            if !soloHome {
-                drawSparkline(x: x, y: y + 4)
-                x += 18 + cellGap
-            }
-            drawCPUValue(x: x, y: y, width: cpuCellWidth)
-            x += cpuCellWidth
+            if !soloHome { drawSparkline(x: x, y: y + 4) }
+            label = "CPU"
         case .mem:
             drawMemoryBar(x: x, y: y + 3.5)
-            x += 3 + cellGap
-            drawTwoLine(
-                x: x,
-                y: y,
-                label: "MEM",
-                number: numberText(snapshot.memory.used),
-                unit: unitText(snapshot.memory.used),
-                width: memoryCellWidth
-            )
-            x += memoryCellWidth
+            label = "MEM"
         case .ssd:
             drawDiskBar(x: x, y: y + 3.5)
-            x += 3 + cellGap
-            drawTwoLine(
-                x: x,
-                y: y,
-                label: "SSD",
-                number: numberText(snapshot.disk.available),
-                unit: unitText(snapshot.disk.available),
-                width: diskCellWidth
-            )
-            x += diskCellWidth
+            label = "SSD"
         case .net:
-            drawNetworkCell(x: x, y: y, width: networkCellWidth)
-            x += networkCellWidth
-        }
-    }
-
-    private func drawClassic(in x: inout CGFloat, y: CGFloat) {
-        let modules = visibleModules
-        let front = Theme.nsFront
-        if soloHome {
-            drawFusedIcon(x: x, y: y + 4, color: front)
-            x += 14
-            if let first = modules.first {
-                drawSeparator(x: &x, y: y)
-                drawClassicModule(first, x: &x, y: y)
-            }
+            drawNetworkCell(cell, x: x, y: y)
             return
         }
-        if modules.isEmpty {
-            drawFusedIcon(x: x, y: y + 4, color: front)
-            x += 14
-            return
-        }
-        var drawFusedPrefix = fusedShotCPU
-        for (index, module) in modules.enumerated() {
-            if index > 0 || drawFusedPrefix {
-                drawSeparator(x: &x, y: y)
-            }
-            if fusedShotCPU && module == .cpu && drawFusedPrefix && !soloHome {
-                drawFusedIcon(x: x, y: y + 4, color: front)
-                x += 14
-                drawFusedPrefix = false
-                drawSeparator(x: &x, y: y)
-            }
-            drawClassicModule(module, x: &x, y: y)
-        }
+        drawLabel(label, x: x + cell.indent, y: y + 1.5)
+        drawCompactValue(cell.value, x: x + cell.indent, y: y + 8.8)
     }
 
-    private func drawClassicModule(_ module: ModuleID, x: inout CGFloat, y: CGFloat) {
-        let front = Theme.nsFront
-        switch module {
-        case .shot:
-            drawShotIcon(x: x, y: y + 4, color: front)
-            x += 14
+    private func drawClassicModule(_ cell: Cell, x: CGFloat, y: CGFloat) {
+        let tint: NSColor
+        let symbol: String?
+        switch cell.module {
+        case .shot: return
         case .cpu:
-            if !soloHome && !fusedShotCPU {
-                drawSymbol("waveform.path.ecg", x: x, y: y + 3.5, size: 13, color: front)
-                x += 18
-            }
-            let text = snapshot.cpu.idle >= 100 && history.cpuUser.isEmpty ? "--" : ByteFormat.percent(snapshot.cpu.active)
-            drawClassicText(text, x: x, y: y, color: front)
-            x += textWidth("100%", font: Self.classicFont)
+            tint = Theme.nsUsr
+            symbol = fusedShotCPU ? nil : "waveform.path.ecg"
         case .mem:
-            drawSymbol("memorychip", x: x, y: y + 3.5, size: 13, color: front)
-            x += 18
-            let text = snapshot.memory.total > 0 ? ByteFormat.compact(Double(snapshot.memory.used)) : "--"
-            drawClassicText(text, x: x, y: y, color: front)
-            x += textWidth("999G", font: Self.classicFont)
+            tint = Theme.nsPurple
+            symbol = "memorychip"
         case .ssd:
-            drawSymbol("internaldrive", x: x, y: y + 3.5, size: 13, color: front)
-            x += 18
-            let text = snapshot.disk.total > 0 ? ByteFormat.compact(Double(snapshot.disk.available)) : "--"
-            drawClassicText(text, x: x, y: y, color: front)
-            x += textWidth("999G", font: Self.classicFont)
+            tint = Theme.nsWarn
+            symbol = "internaldrive"
         case .net:
-            drawSymbol("arrow.up.arrow.down", x: x, y: y + 3.5, size: 13, color: front)
-            x += 18
-            let text = history.netDown.isEmpty ? "--" : ByteFormat.compact(snapshot.network.downPerSecond)
-            drawClassicText(text, x: x, y: y, color: front)
-            x += textWidth("999M", font: Self.classicFont)
+            tint = Theme.nsKey
+            symbol = nil
         }
+        let front = config.colorTint ? tint : Theme.nsFront
+        if let symbol { drawSymbol(symbol, x: x, y: y + 3.5, size: 13, color: front) }
+        drawClassicText(cell.value, x: x + cell.indent, y: y, color: front)
     }
 
     private func drawSeparator(x: inout CGFloat, y: CGFloat) {
@@ -340,32 +213,6 @@ final class StatusItemView: NSView {
         Theme.nsLine.setFill()
         NSRect(x: x, y: y + 4.5, width: sepWidth, height: 13).fill()
         x += sepWidth + itemGap
-    }
-
-    private func drawCPUValue(x: CGFloat, y: CGFloat, width: CGFloat) {
-        drawLabel("CPU", x: x, y: y + 1.5)
-        let hasData = !history.cpuUser.isEmpty
-        let text = hasData ? ByteFormat.percent(snapshot.cpu.active) : "--"
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: Self.valueFont,
-            .foregroundColor: Theme.nsFront,
-        ]
-        (text as NSString).draw(at: NSPoint(x: x, y: y + 8.8), withAttributes: attrs)
-    }
-
-    private func drawTwoLine(x: CGFloat, y: CGFloat, label: String, number: String, unit: String, width: CGFloat) {
-        drawLabel(label, x: x, y: y + 1.5)
-        let value = NSMutableAttributedString(string: number, attributes: [
-            .font: Self.valueFont,
-            .foregroundColor: Theme.nsFront,
-        ])
-        if !unit.isEmpty {
-            value.append(NSAttributedString(string: unit, attributes: [
-                .font: Self.unitFont,
-                .foregroundColor: Theme.nsSub,
-            ]))
-        }
-        value.draw(at: NSPoint(x: x, y: y + 8.8))
     }
 
     private func drawLabel(_ text: String, x: CGFloat, y: CGFloat) {
@@ -377,32 +224,29 @@ final class StatusItemView: NSView {
         (text as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
     }
 
-    private func drawNetworkCell(x: CGFloat, y: CGFloat, width: CGFloat) {
+    private func drawNetworkCell(_ cell: Cell, x: CGFloat, y: CGFloat) {
         let downColor = config.colorTint ? Theme.nsUsr : Theme.nsFront
         let upColor = config.colorTint ? Theme.nsSys : Theme.nsFront.withAlphaComponent(0.65)
-        let hasData = !history.netDown.isEmpty
-        let downText = hasData ? ByteFormat.compact(snapshot.network.downPerSecond) : "--"
-        let upText = hasData ? ByteFormat.compact(snapshot.network.upPerSecond) : "--"
 
         drawTriangle(
-            origin: NSPoint(x: x + 0.5, y: y + 4.5),
+            origin: NSPoint(x: x + 0.5, y: y + 3.5),
             down: true,
             color: downColor
         )
-        drawNetText(downText, x: x + 8, y: y + 2.2, color: downColor)
+        drawCompactValue(cell.value, x: x + 8, y: y)
 
         drawTriangle(
             origin: NSPoint(x: x + 0.5, y: y + 12.2),
             down: false,
             color: upColor
         )
-        drawNetText(upText, x: x + 8, y: y + 10.0, color: upColor)
+        drawCompactValue(cell.upload, x: x + 8, y: y + 8.8)
     }
 
-    private func drawNetText(_ text: String, x: CGFloat, y: CGFloat, color: NSColor) {
+    private func drawCompactValue(_ text: String, x: CGFloat, y: CGFloat) {
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: Self.netFont,
-            .foregroundColor: color,
+            .font: Self.valueFont,
+            .foregroundColor: config.colorTint && soloHome ? Theme.nsUsr : Theme.nsFront,
         ]
         (text as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
     }
@@ -597,18 +441,6 @@ final class StatusItemView: NSView {
         (text as NSString).draw(at: NSPoint(x: x, y: y + (contentHeight - size.height) / 2), withAttributes: attrs)
     }
 
-    private func numberText(_ bytes: UInt64) -> String {
-        guard bytes > 0 else { return "--" }
-        let parts = ByteFormat.parts(Double(bytes))
-        return parts.unit == "B" ? parts.number : parts.number
-    }
-
-    private func unitText(_ bytes: UInt64) -> String {
-        guard bytes > 0 else { return "" }
-        let parts = ByteFormat.parts(Double(bytes))
-        return parts.unit
-    }
-
     private func textWidth(_ text: String, font: NSFont) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
@@ -618,32 +450,31 @@ final class StatusBarController {
     var onClick: ((MenuEntry, NSStatusBarButton) -> Void)?
     var onRightClick: ((MenuEntry, NSStatusBarButton) -> Void)?
 
-    private var items: [String: NSStatusItem] = [:]
-    private var views: [String: StatusItemView] = [:]
-    private var entriesByButton: [ObjectIdentifier: MenuEntry] = [:]
+    // AppKit 从右往左添加状态项。按物理位置复用按钮，重排时只换内容和点击目标。
+    private struct Slot {
+        let item: NSStatusItem
+        let view: StatusItemView
+        var entry: MenuEntry
+    }
+    private var slots: [Slot] = []
 
     func update(
         entries: [MenuEntry],
         snapshot: MetricSnapshot,
         history: History,
         config: Config,
-        expandedID: String?
+        expandedID: String?,
+        monitor: MonitorPreferences
     ) {
-        let ids = Set(entries.map(\.id))
-        for (id, item) in items where !ids.contains(id) {
-            NSStatusBar.system.removeStatusItem(item)
-            items[id] = nil
-            views[id] = nil
+        while slots.count > entries.count {
+            NSStatusBar.system.removeStatusItem(slots.removeLast().item)
         }
-        entriesByButton.removeAll()
-
-        for entry in entries {
-            let item: NSStatusItem
-            if let existing = items[entry.id] {
-                item = existing
-            } else {
-                item = NSStatusBar.system.statusItem(withLength: 34)
-                item.autosaveName = "glint.status.\(entry.id)"
+        for (index, entry) in entries.reversed().enumerated() {
+            if index == slots.count {
+                let item = NSStatusBar.system.statusItem(withLength: 34)
+                item.autosaveName = MenuEntry.autosaveName(
+                    bundleID: Bundle.main.bundleIdentifier ?? "app.glint", slot: index
+                )
                 let view = StatusItemView(entry: entry)
                 if let button = item.button {
                     button.title = ""
@@ -660,35 +491,33 @@ final class StatusBarController {
                         view.bottomAnchor.constraint(equalTo: button.bottomAnchor),
                     ])
                 }
-                items[entry.id] = item
-                views[entry.id] = view
+                slots.append(Slot(item: item, view: view, entry: entry))
+            } else {
+                slots[index].entry = entry
             }
-            guard let view = views[entry.id] else { continue }
+            let item = slots[index].item
+            let view = slots[index].view
             view.update(
                 entry: entry,
                 snapshot: snapshot,
                 history: history,
                 config: config,
-                isExpanded: expandedID == entry.id
+                isExpanded: expandedID == entry.id,
+                monitor: monitor
             )
-            item.length = view.preferredWidth
+            if item.length != view.preferredWidth { item.length = view.preferredWidth }
             if let button = item.button {
                 button.toolTip = tooltip(for: entry)
-                entriesByButton[ObjectIdentifier(button)] = entry
             }
         }
     }
 
-    var totalWidth: CGFloat {
-        views.values.reduce(0) { $0 + $1.preferredWidth }
-    }
-
     func button(for entryID: String) -> NSStatusBarButton? {
-        items[entryID]?.button
+        slots.first { $0.entry.id == entryID }?.item.button
     }
 
     @objc private func handleClick(_ sender: NSStatusBarButton) {
-        guard let entry = entriesByButton[ObjectIdentifier(sender)] else { return }
+        guard let entry = slots.first(where: { $0.item.button === sender })?.entry else { return }
         let event = NSApp.currentEvent
         let isRight = event?.type == .rightMouseUp
             || (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)

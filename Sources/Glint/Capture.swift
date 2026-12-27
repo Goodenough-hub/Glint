@@ -1,18 +1,15 @@
 import AppKit
-import SwiftUI
 import UniformTypeIdentifiers
 import ScreenCaptureKit
 import GlintCore
 
 private enum CaptureError: LocalizedError {
-    case noScreen
     case noDisplay
     case emptyImage
     case cropFailed
 
     var errorDescription: String? {
         switch self {
-        case .noScreen: return "没有可用屏幕"
         case .noDisplay: return "未找到对应显示器"
         case .emptyImage: return "捕获结果为空"
         case .cropFailed: return "截图裁切失败"
@@ -20,294 +17,47 @@ private enum CaptureError: LocalizedError {
     }
 }
 
-final class CaptureOverlayWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
+final class CaptureOverlayWindow: NSPanel {
+    override var canBecomeKey: Bool { !ignoresMouseEvents }
     override var canBecomeMain: Bool { false }
-}
 
-final class CaptureActionPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-}
-
-final class WindowPickerPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-}
-
-final class CaptureOverlayView: NSView {
-    var onSelection: ((CGRect) -> Void)?
-    var onCancel: (() -> Void)?
-
-    var selectionEnabled = true {
-        didSet { needsDisplay = true }
+    convenience init(frame: CGRect) {
+        // 可以接收快捷键和文字输入，但不接管前台应用的菜单栏。
+        self.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        hidesOnDeactivate = false
+        level = .screenSaver
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isReleasedWhenClosed = false
+        acceptsMouseMovedEvents = true
     }
 
-    private let image: NSImage
-    private var selection = CGRect.zero
-    private var dragStart: NSPoint?
-
-    init(image: CGImage, frame: NSRect) {
-        self.image = NSImage(cgImage: image, size: frame.size)
-        super.init(frame: frame)
-        wantsLayer = true
+    func configureBorder(width: CGFloat, radius: CGFloat) {
+        ignoresMouseEvents = true
+        animationBehavior = .none
+        contentView?.wantsLayer = true
+        guard let layer = contentView?.layer else { return }
+        layer.borderColor = NSColor(hex: 0x167afa).cgColor
+        layer.borderWidth = width
+        layer.cornerRadius = radius
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func previewScreen() async throws {
+        try Task.checkCancellation()
+        configureBorder(width: 3, radius: 12)
+        guard let layer = contentView?.layer else { return }
+        layer.opacity = 0
 
-    override var isOpaque: Bool { false }
-    override var acceptsFirstResponder: Bool { true }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: selectionEnabled ? .crosshair : .arrow)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard selectionEnabled else { return }
-        window?.makeFirstResponder(self)
-        let point = convert(event.locationInWindow, from: nil)
-        dragStart = point
-        selection = .zero
-        needsDisplay = true
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard selectionEnabled, let start = dragStart else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        selection = CGRect(
-            x: min(start.x, point.x),
-            y: min(start.y, point.y),
-            width: abs(point.x - start.x),
-            height: abs(point.y - start.y)
-        )
-        needsDisplay = true
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard selectionEnabled, let start = dragStart else { return }
-        dragStart = nil
-        let point = convert(event.locationInWindow, from: nil)
-        let rect = CGRect(
-            x: min(start.x, point.x),
-            y: min(start.y, point.y),
-            width: abs(point.x - start.x),
-            height: abs(point.y - start.y)
-        ).intersection(bounds)
-        guard rect.width >= 4, rect.height >= 4 else {
-            selection = .zero
-            needsDisplay = true
-            return
-        }
-        selection = rect
-        needsDisplay = true
-        selectionEnabled = false
-        window?.invalidateCursorRects(for: self)
-        onSelection?(rect)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 {
-            onCancel?()
-        } else {
-            super.keyDown(with: event)
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let bounds = self.bounds
-        image.draw(in: bounds)
-
-        NSColor.black.withAlphaComponent(0.36).setFill()
-        NSBezierPath(rect: bounds).fill()
-
-        if selection.width > 0, selection.height > 0 {
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(rect: selection).addClip()
-            image.draw(in: bounds)
-            NSGraphicsContext.restoreGraphicsState()
-
-            NSColor.white.withAlphaComponent(0.95).setStroke()
-            let border = NSBezierPath(rect: selection.insetBy(dx: 0.75, dy: 0.75))
-            border.lineWidth = 1.5
-            border.stroke()
-
-            drawSizeLabel(for: selection)
-        }
-    }
-
-    private func drawSizeLabel(for rect: CGRect) {
-        let text = "\(Int(rect.width.rounded())) × \(Int(rect.height.rounded()))"
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: NSColor.white,
-        ]
-        let textSize = (text as NSString).size(withAttributes: attributes)
-        let padX: CGFloat = 6
-        let padY: CGFloat = 3
-        let boxSize = CGSize(width: textSize.width + padX * 2, height: textSize.height + padY * 2)
-        var origin = CGPoint(x: rect.minX, y: rect.maxY + 6)
-        if origin.y + boxSize.height > bounds.maxY - 4 {
-            origin.y = rect.maxY - boxSize.height - 6
-        }
-        origin.x = min(max(4, origin.x), max(4, bounds.maxX - boxSize.width - 4))
-        origin.y = min(max(4, origin.y), max(4, bounds.maxY - boxSize.height - 4))
-        let box = CGRect(origin: origin, size: boxSize)
-        NSColor.black.withAlphaComponent(0.72).setFill()
-        NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).fill()
-        (text as NSString).draw(
-            at: CGPoint(x: box.minX + padX, y: box.minY + padY),
-            withAttributes: attributes
-        )
-    }
-}
-
-struct CaptureActionBar: View {
-    let onCopy: () -> Void
-    let onPin: () -> Void
-    let onSave: () -> Void
-    let onCancel: () -> Void
-
-    var body: some View {
-        HStack(spacing: 4) {
-            barButton(title: "复制", icon: "doc.on.doc", action: onCopy)
-            barButton(title: "贴图", icon: "pin", action: onPin)
-            barButton(title: "保存", icon: "square.and.arrow.down", action: onSave)
-            barButton(title: "取消", icon: "xmark", action: onCancel)
-        }
-        .fixedSize()
-        .padding(6)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.black.opacity(0.82))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7)
-        )
-    }
-
-    private func barButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
-        HoverButton(
-            action: action,
-            baseBackground: .clear,
-            hoverBackground: Color.white.opacity(0.18),
-            cornerRadius: 7
-        ) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .fixedSize()
-            }
-            .fixedSize()
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-        }
-    }
-}
-
-struct WindowChoice: Identifiable {
-    let id: CGWindowID
-    let title: String
-    let appName: String
-    let frame: CGRect
-}
-
-struct WindowPickerView: View {
-    let windows: [WindowChoice]
-    let onSelect: (CGWindowID) -> Void
-    let onCancel: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("选择窗口")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.front)
-                Spacer()
-                HoverButton(action: onCancel) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.sub)
-                        .frame(width: 24, height: 24)
-                }
-            }
-            if windows.isEmpty {
-                Text("没有可捕获的可见窗口")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.sub)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 24)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(windows) { choice in
-                            WindowPickRow(choice: choice) {
-                                onSelect(choice.id)
-                            }
-                        }
-                    }
-                }
-                .frame(maxHeight: 330)
-            }
-            Text("仅显示屏幕上有标题的普通窗口 · Esc 取消")
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.sub)
-        }
-        .padding(14)
-        .frame(width: 420)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Theme.sheet)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Theme.line.opacity(0.6), lineWidth: 0.8)
-        )
-    }
-}
-
-struct WindowPickRow: View {
-    let choice: WindowChoice
-    let action: () -> Void
-    @HoverFlag private var hovering
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: "macwindow")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(hovering ? Theme.key : Theme.front)
-                    .frame(width: 20)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(choice.title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(hovering ? Theme.key : Theme.front)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text("\(choice.appName) · \(Int(choice.frame.width.rounded()))×\(Int(choice.frame.height.rounded()))")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.sub)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Text("捕获")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(hovering ? Theme.key : Theme.sub)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(hovering ? Theme.tint : Theme.soft.opacity(0.45))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        let pulse = CAKeyframeAnimation(keyPath: "opacity")
+        pulse.values = [0, 1, 1, 0]
+        pulse.keyTimes = [0, 0.3, 0.6, 1]
+        pulse.duration = 0.22
+        layer.add(pulse, forKey: "screenPreview")
+        orderFrontRegardless()
+        defer { orderOut(nil) }
+        try await Task.sleep(for: .seconds(pulse.duration))
     }
 }
 
@@ -316,20 +66,20 @@ final class CaptureController {
     let pinManager: PinManager
 
     private var overlayWindow: CaptureOverlayWindow?
-    private var overlayView: CaptureOverlayView?
-    private var actionPanel: CaptureActionPanel?
-    private var actionHosting: NSHostingView<CaptureActionBar>?
     private var keyMonitor: Any?
     private var cursorPushed = false
-    private var fullImage: CGImage?
-    private var screenPointSize = CGSize.zero
-    private var screenFrame = CGRect.zero
-    private var pendingSelection = CGRect.zero
-    private var pickerPanel: WindowPickerPanel?
-    private var pickerHosting: NSHostingView<WindowPickerView>?
-    private var pickerKeyMonitor: Any?
-    private var pickerWindows: [CGWindowID: SCWindow] = [:]
-    private var isOverlayActive: Bool { overlayWindow != nil || actionPanel != nil }
+    private var lastRegion: CaptureTarget?
+    private var hover: WindowHover?
+    private var task: Task<Void, Never>?
+    private var hud: CaptureHUD?
+    private var scroll: ScrollCapture?
+    private var scrollPanel: ScrollPreviewPanel?
+    private var recorder: RegionRecorder?
+    private var liveMode: CaptureAction?
+    private var stopping = false
+    private var savePanel: NSSavePanel?
+    private var recordingFile: URL?
+    private var isOverlayActive: Bool { overlayWindow != nil }
 
     init(state: AppState, pinManager: PinManager) {
         self.state = state
@@ -338,101 +88,69 @@ final class CaptureController {
 
     // MARK: - Entry points
 
-    func captureRegion() {
-        guard !isOverlayActive else { return }
-        guard ensureScreenPermission() else { return }
-        guard let screen = screenAtMouse() else {
-            note("没有可用屏幕")
+    func perform(_ action: CaptureAction) {
+        if action == .pinClipboard { pinFromClipboard(); return }
+        if liveMode == action { stopLiveCapture(); return }
+        guard task == nil, hover == nil, !isOverlayActive, liveMode == nil, savePanel == nil else {
+            NSSound.beep()
             return
         }
-        note("正在冻结当前屏幕…")
-        let targetNumber = screenNumber(for: screen)
-        let frame = screen.frame
-        Task { [weak self] in
-            do {
-                let image = try await Self.captureDisplayImage(screenNumber: targetNumber, pointFrame: frame)
-                DispatchQueue.main.async {
-                    self?.presentOverlay(image: image, screen: screen)
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self?.note("截屏失败：\(error.localizedDescription)")
-                }
-            }
-        }
-    }
-
-    func captureScreen() {
-        guard !isOverlayActive else { return }
+        hideHUD()
         guard ensureScreenPermission() else { return }
-        guard let screen = screenAtMouse() else {
-            note("没有可用屏幕")
-            return
+        if action == .window { pickWindow(); return }
+
+        let target = lastRegion
+        let screen: NSScreen
+        if action == .repeatRegion {
+            guard let target else { feedback("还没有选区，请先完成一次区域截图"); return }
+            guard let original = NSScreen.screens.first(where: {
+                target.matches(displayID: screenNumber(for: $0), pointSize: $0.frame.size)
+            }) else { feedback("原屏幕不可用或分辨率已改变，请重新框选"); return }
+            screen = original
+        } else {
+            guard let current = screenAtMouse() else { feedback("没有可用屏幕"); return }
+            screen = current
         }
-        note("正在捕获当前屏幕…")
-        let targetNumber = screenNumber(for: screen)
-        let frame = screen.frame
-        Task { [weak self] in
+        guard let id = screenNumber(for: screen) else { feedback("未找到对应显示器"); return }
+        let size = screen.frame.size
+        if action == .delay {
+            hud = CaptureHUD(screen: screen, message: "准备截图…", onCancel: { [weak self] in self?.cancelActiveCapture() })
+        }
+        task = Task { @MainActor in
             do {
-                let image = try await Self.captureDisplayImage(screenNumber: targetNumber, pointFrame: frame)
-                DispatchQueue.main.async {
-                    self?.writeToClipboard(image)
-                    self?.note("已复制当前屏截图 (\(image.width)×\(image.height)) 到剪贴板")
+                if action == .delay {
+                    try await CaptureCountdown.run(seconds: state.preferences.capture.delay.rawValue, tick: {
+                        hud?.update("\($0) 秒后截取当前屏幕")
+                    })
+                    hideHUD()
+                } else if action == .screen {
+                    try await CaptureOverlayWindow(frame: screen.frame).previewScreen()
+                    try Task.checkCancellation()
+                }
+                let image = try await Self.captureDisplayImage(screenNumber: id, scale: screen.backingScaleFactor)
+                try Task.checkCancellation()
+                guard let current = NSScreen.screens.first(where: { screenNumber(for: $0) == id && $0.frame.size == size }) else {
+                    throw CaptureError.noDisplay
+                }
+                task = nil
+                switch action {
+                case .screen, .delay:
+                    finishScreenshot(image, title: "当前屏截图")
+                case .repeatRegion:
+                    guard let target, let cropped = target.crop(image) else { throw CaptureError.cropFailed }
+                    finishScreenshot(cropped, title: "上一次区域", target: target)
+                default:
+                    presentOverlay(image: image, screen: current, mode: action)
                 }
             } catch {
-                DispatchQueue.main.async {
-                    self?.note("截屏失败：\(error.localizedDescription)")
-                }
+                guard !Task.isCancelled else { return }
+                task = nil
+                feedback("截图失败：\(error.localizedDescription)")
             }
         }
     }
 
-    func captureWindow() {
-        guard !isOverlayActive else { return }
-        guard ensureScreenPermission() else { return }
-        note("正在读取窗口列表…")
-        Task { [weak self] in
-            do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                let currentPid = getpid()
-                let windows = content.windows.filter { window in
-                    guard window.isOnScreen, window.windowLayer == 0, let app = window.owningApplication else { return false }
-                    guard app.processID != currentPid else { return false }
-                    guard let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return false }
-                    return window.frame.width >= 24 && window.frame.height >= 24
-                }
-                let choices = windows
-                    .sorted { lhs, rhs in
-                        let lArea = lhs.frame.width * lhs.frame.height
-                        let rArea = rhs.frame.width * rhs.frame.height
-                        if lArea != rArea { return lArea > rArea }
-                        return (lhs.title ?? "") < (rhs.title ?? "")
-                    }
-                    .prefix(80)
-                    .map { window in
-                        WindowChoice(
-                            id: window.windowID,
-                            title: window.title ?? "未命名窗口",
-                            appName: window.owningApplication?.applicationName ?? "未知应用",
-                            frame: window.frame
-                        )
-                    }
-                var table: [CGWindowID: SCWindow] = [:]
-                for window in windows where table[window.windowID] == nil {
-                    table[window.windowID] = window
-                }
-                DispatchQueue.main.async {
-                    self?.presentWindowPicker(choices: Array(choices), table: table)
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self?.note("获取窗口列表失败：\(error.localizedDescription)")
-                }
-            }
-        }
-    }
-
-    func pinFromClipboard() {
+    private func pinFromClipboard() {
         guard let image = Self.readImageFromPasteboard() else {
             note("剪贴板中没有图像")
             return
@@ -440,14 +158,38 @@ final class CaptureController {
         _ = pinManager.pin(image, source: "剪贴板")
     }
 
+    func prepareForSleep() {
+        // 用户已经点了完成。休眠不能替用户取消文件封装或保存面板。
+        guard savePanel == nil, !stopping else { return }
+        cancelActiveCapture()
+    }
+
     func cancelActiveCapture() {
-        if isOverlayActive {
-            cancelSelection()
-        }
-        closeWindowPicker()
+        task?.cancel()
+        task = nil
+        hover?.dismiss()
+        hover = nil
+        dismissOverlay()
+        let oldScroll = scroll
+        let oldRecorder = recorder
+        clearLiveCapture()
+        oldScroll?.cancel()
+        oldRecorder?.cancel()
+        let panel = savePanel
+        savePanel = nil
+        panel?.cancel(nil)
+        if let recordingFile { try? FileManager.default.removeItem(at: recordingFile) }
+        recordingFile = nil
+        note("已取消捕获")
     }
 
     // MARK: - Screen capture
+
+    static func openScreenPermissionSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     private func ensureScreenPermission() -> Bool {
         if CGPreflightScreenCaptureAccess() {
@@ -455,9 +197,7 @@ final class CaptureController {
         }
         _ = CGRequestScreenCaptureAccess()
         note("需要屏幕录制权限：请在 系统设置 › 隐私与安全性 › 屏幕录制 中勾选 Glint 后重试")
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
+        Self.openScreenPermissionSettings()
         return false
     }
 
@@ -470,27 +210,17 @@ final class CaptureController {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
-    private static func captureDisplayImage(screenNumber: CGDirectDisplayID?, pointFrame: CGRect) async throws -> CGImage {
+    private static func captureDisplayImage(screenNumber: CGDirectDisplayID, scale: CGFloat) async throws -> CGImage {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let display: SCDisplay
-        if let screenNumber, let match = content.displays.first(where: { $0.displayID == screenNumber }) {
-            display = match
-        } else if let first = content.displays.first {
-            display = first
-        } else {
-            throw CaptureError.noDisplay
-        }
+        guard let display = content.displays.first(where: { $0.displayID == screenNumber }) else { throw CaptureError.noDisplay }
 
         let ownPid = getpid()
         let ownWindows = content.windows.filter { $0.owningApplication?.processID == ownPid }
         let filter = SCContentFilter(display: display, excludingWindows: ownWindows)
         let config = SCStreamConfiguration()
         let mode = CGDisplayCopyDisplayMode(display.displayID)
-        let fallbackScale = NSScreen.screens.first(where: { screen in
-            (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display.displayID
-        })?.backingScaleFactor ?? 1
-        let pixelWidth = mode.map { Int($0.pixelWidth) } ?? Int((CGFloat(display.width) * fallbackScale).rounded())
-        let pixelHeight = mode.map { Int($0.pixelHeight) } ?? Int((CGFloat(display.height) * fallbackScale).rounded())
+        let pixelWidth = mode.map { Int($0.pixelWidth) } ?? Int((CGFloat(display.width) * scale).rounded())
+        let pixelHeight = mode.map { Int($0.pixelHeight) } ?? Int((CGFloat(display.height) * scale).rounded())
         config.width = max(1, pixelWidth)
         config.height = max(1, pixelHeight)
         config.showsCursor = false
@@ -502,188 +232,128 @@ final class CaptureController {
 
     // MARK: - Region overlay
 
-    private func presentOverlay(image: CGImage, screen: NSScreen) {
-        guard !isOverlayActive else { return }
+    func presentOverlay(image: CGImage, screen: NSScreen, mode: CaptureAction) {
+        guard !isOverlayActive, let id = screenNumber(for: screen) else { return }
         let frame = screen.frame
-        fullImage = image
-        screenPointSize = frame.size
-        screenFrame = frame
-        pendingSelection = .zero
 
-        let window = CaptureOverlayWindow(
-            contentRect: frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.level = .screenSaver
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.ignoresMouseEvents = false
-        window.isReleasedWhenClosed = false
-
-        let view = CaptureOverlayView(image: image, frame: NSRect(origin: .zero, size: frame.size))
-        view.onSelection = { [weak self] rect in
-            self?.showActions(for: rect)
+        let window = CaptureOverlayWindow(frame: frame)
+        let destination = state.preferences.capture.afterCapture.regionDestination
+        let view = CaptureOverlayView(image: image, frame: CGRect(origin: .zero, size: frame.size),
+                                      mode: mode, editable: destination == nil)
+        view.onSelection = { [weak self, weak window] rect, marks, requested in
+            guard let self, let window, self.overlayWindow === window,
+                  let target = CaptureTarget(displayID: id, pointSize: frame.size, selection: rect) else { return }
+            self.dismissOverlay()
+            switch mode {
+            case .ocr:
+                self.recognizeText(image: target.crop(image), screen: screen)
+            case .scroll, .video, .gif:
+                let pixels = target.pixels(in: CGSize(width: image.width, height: image.height))
+                self.startLiveCapture(mode, target: target, pixels: pixels, screen: screen)
+            default:
+                guard let cropped = target.crop(image, marks: marks) else { self.feedback("截图裁切失败"); return }
+                self.finishScreenshot(cropped, title: "区域截图", destination: requested ?? destination, target: target)
+            }
         }
         view.onCancel = { [weak self] in
             self?.cancelSelection()
         }
+        view.onPickWindow = { [weak self] in
+            self?.dismissOverlay()
+            self?.pickWindow()
+        }
         window.contentView = view
         window.setFrame(frame, display: true)
         overlayWindow = window
-        overlayView = view
 
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
-        NSApp.activate(ignoringOtherApps: true)
         NSCursor.crosshair.push()
         cursorPushed = true
 
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 {
-                self?.cancelSelection()
-                return nil
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak view] event in
+            view?.handleKey(event) == true ? nil : event
+        }
+    }
+
+    private func finishScreenshot(_ image: CGImage, title: String,
+                                  destination: CapturePreferences.Destination? = nil,
+                                  target: CaptureTarget? = nil, scrollScreen: NSScreen? = nil) {
+        let result = state.preferences.capture.destination(destination, pinCount: pinManager.count)
+        switch result {
+        case .copy:
+            if let scrollScreen {
+                copyLongImage(image, screen: scrollScreen)
+            } else if copyImage(image, title: title), let target {
+                lastRegion = target
             }
-            return event
+        case .pin:
+            let frame = target.flatMap { target in
+                NSScreen.screens.first { target.matches(displayID: screenNumber(for: $0), pointSize: $0.frame.size) }
+                    .map { target.frame(on: $0.frame) }
+            }
+            if pinManager.pin(image, source: title, at: frame) != nil, let target { lastRegion = target }
+        case .save, .saveAs:
+            saveScreenshot(image, target: target, pinLimitReached: result == .saveAs)
         }
     }
 
-    private func showActions(for selection: CGRect) {
-        guard fullImage != nil else { return }
-        pendingSelection = selection
-        if let overlayView {
-            overlayView.selectionEnabled = false
-            overlayView.window?.invalidateCursorRects(for: overlayView)
-        }
-
-        let hosting = NSHostingView(
-            rootView: CaptureActionBar(
-                onCopy: { [weak self] in self?.finishCopy() },
-                onPin: { [weak self] in self?.finishPin() },
-                onSave: { [weak self] in self?.finishSave() },
-                onCancel: { [weak self] in self?.cancelSelection() }
-            )
-        )
-        hosting.sizingOptions = [.intrinsicContentSize]
-        hosting.layoutSubtreeIfNeeded()
-        let size = hosting.fittingSize
-        let panel = CaptureActionPanel(
-            contentRect: NSRect(x: 0, y: 0, width: max(1, ceil(size.width)), height: max(1, ceil(size.height))),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isFloatingPanel = true
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
-        panel.isReleasedWhenClosed = false
-        panel.contentView = hosting
-        panel.setContentSize(NSSize(width: ceil(size.width), height: ceil(size.height)))
-
-        let visible = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })?.visibleFrame
-            ?? overlayWindow?.screen?.visibleFrame
-            ?? screenFrame
-        let globalSelection = selection.offsetBy(dx: screenFrame.minX, dy: screenFrame.minY)
-        let w = ceil(size.width)
-        let h = ceil(size.height)
-        let x = min(max(globalSelection.midX - w / 2, visible.minX + 8), max(visible.minX + 8, visible.maxX - w - 8))
-        var y = globalSelection.minY - h - 8
-        if y < visible.minY + 8 {
-            y = globalSelection.maxY + 8
-        }
-        y = min(max(y, visible.minY + 8), max(visible.minY + 8, visible.maxY - h - 8))
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
-        self.actionHosting = hosting
-        self.actionPanel = panel
-        panel.makeKeyAndOrderFront(nil)
+    private var defaultDirectory: URL? {
+        guard let directory = state.preferences.capture.folder.directory else { return nil }
+        return FileManager.default.urls(for: directory, in: .userDomainMask).first
     }
 
-    private func cropSelection() -> CGImage? {
-        guard let image = fullImage else { return nil }
-        guard let pixel = CaptureGeometry.pixelRect(
-            selection: pendingSelection,
-            pointSize: screenPointSize,
-            pixelSize: CGSize(width: image.width, height: image.height)
-        ) else { return nil }
-        return Self.independentCrop(image, rect: pixel.cgRect)
-    }
-
-    private static func independentCrop(_ image: CGImage, rect: CGRect) -> CGImage? {
-        guard let cropped = image.cropping(to: rect) else { return nil }
-        let width = cropped.width
-        let height = cropped.height
-        guard width > 0, height > 0 else { return nil }
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return cropped }
-        context.interpolationQuality = .high
-        context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return context.makeImage() ?? cropped
-    }
-
-    private func finishCopy() {
-        guard let cropped = cropSelection() else {
-            dismissOverlay()
-            note("截图裁切失败")
-            return
-        }
-        dismissOverlay()
-        writeToClipboard(cropped)
-        note("已复制区域截图 (\(cropped.width)×\(cropped.height)) 到剪贴板")
-    }
-
-    private func finishPin() {
-        guard let cropped = cropSelection() else {
-            dismissOverlay()
-            note("截图裁切失败")
-            return
-        }
-        dismissOverlay()
-        _ = pinManager.pin(cropped, source: "区域截图")
-    }
-
-    private func finishSave() {
-        guard let cropped = cropSelection() else {
-            dismissOverlay()
-            note("截图裁切失败")
-            return
-        }
-        let rep = NSBitmapImageRep(cgImage: cropped)
-        guard let png = rep.representation(using: .png, properties: [:]) else {
-            dismissOverlay()
-            note("生成 PNG 失败")
-            return
-        }
-        dismissOverlay()
-        NSApp.activate(ignoringOtherApps: true)
-
-        let savePanel = NSSavePanel()
-        savePanel.allowedContentTypes = [.png]
-        savePanel.canCreateDirectories = true
-        savePanel.nameFieldStringValue = Self.defaultFileName()
-        savePanel.title = "保存截图"
-        savePanel.begin { [weak self] response in
-            guard response == .OK, let url = savePanel.url else { return }
+    private func saveScreenshot(_ image: CGImage, target: CaptureTarget?, pinLimitReached: Bool) {
+        let format = state.preferences.capture.imageFormat
+        let directory = pinLimitReached ? nil : defaultDirectory
+        let stem = Self.defaultFileStem()
+        task = Task { @MainActor in
+            defer { if !Task.isCancelled { task = nil } }
+            let data = await Task.detached(priority: .userInitiated) { format.encode(image) }.value
+            guard !Task.isCancelled else { return }
+            guard let data else { feedback("生成截图文件失败"); return }
+            guard let directory else {
+                askWhereToSave(data, format: format, stem: stem, target: target, pinLimitReached: pinLimitReached)
+                return
+            }
             do {
-                try png.write(to: url, options: .atomic)
-                self?.note("已保存截图到 \(url.lastPathComponent)")
+                let url = try await Task.detached(priority: .userInitiated) {
+                    try format.save(data, in: directory, stem: stem)
+                }.value
+                if !Task.isCancelled { savedScreenshot(url, target: target) }
             } catch {
-                self?.note("保存失败：\(error.localizedDescription)")
+                if !Task.isCancelled { feedback("保存失败：\(error.localizedDescription)") }
             }
         }
+    }
+
+    private func askWhereToSave(_ data: Data, format: CapturePreferences.ImageFormat,
+                                stem: String, target: CaptureTarget?, pinLimitReached: Bool) {
+        let panel = NSSavePanel()
+        savePanel = panel
+        panel.allowedContentTypes = [format.contentType]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(stem).\(format.rawValue)"
+        panel.title = "保存截图"
+        if pinLimitReached { panel.message = "已有 \(CapturePreferences.maxPins) 张贴图，无法再贴图。可将这张截图另存为文件。" }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { [weak self] response in
+            guard let self, self.savePanel === panel else { return }
+            self.savePanel = nil
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                // 同名替换必须经系统保存面板确认。
+                try data.write(to: url, options: .atomic)
+                self.savedScreenshot(url, target: target)
+            } catch {
+                self.feedback("保存失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func savedScreenshot(_ url: URL, target: CaptureTarget?) {
+        if let target { lastRegion = target }
+        feedback("已保存截图到 \(url.lastPathComponent)")
     }
 
     private func cancelSelection() {
@@ -696,128 +366,228 @@ final class CaptureController {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
-        actionPanel?.orderOut(nil)
-        actionPanel = nil
-        actionHosting = nil
         overlayWindow?.orderOut(nil)
         overlayWindow = nil
-        overlayView = nil
         if cursorPushed {
             NSCursor.pop()
             cursorPushed = false
         }
-        fullImage = nil
-        pendingSelection = .zero
-        screenPointSize = .zero
-        screenFrame = .zero
+    }
+
+    // MARK: - OCR and live capture
+
+    private func recognizeText(image: CGImage?, screen: NSScreen) {
+        guard let image else { feedback("截图裁切失败"); return }
+        hud = CaptureHUD(screen: screen, message: "正在本机识别文字…", onCancel: { [weak self] in self?.cancelActiveCapture() })
+        task = Task { @MainActor in
+            defer { if !Task.isCancelled { task = nil } }
+            do {
+                let text = try await TextCapture.recognize(image, language: state.preferences.capture.language)
+                try Task.checkCancellation()
+                guard !text.isEmpty else { feedback("未识别到文字，剪贴板未更改"); return }
+                let board = NSPasteboard.general
+                board.clearContents()
+                feedback(board.setString(text, forType: .string) ? "已复制 \(text.count) 个字符" : "写入剪贴板失败")
+            } catch {
+                if !Task.isCancelled { feedback("识别失败：\(error.localizedDescription)") }
+            }
+        }
+    }
+
+    private func startLiveCapture(_ mode: CaptureAction, target: CaptureTarget, pixels: CGRect?, screen: NSScreen) {
+        guard let pixels, target.matches(displayID: screenNumber(for: screen), pointSize: screen.frame.size) else {
+            feedback("屏幕已改变，请重新框选")
+            return
+        }
+        liveMode = mode
+        let finish: () -> Void = { [weak self] in self?.stopLiveCapture() }
+        let cancel: () -> Void = { [weak self] in self?.cancelActiveCapture() }
+        if mode == .scroll {
+            let panel = ScrollPreviewPanel(selection: target.frame(on: screen.frame), screen: screen,
+                                           pixelSize: pixels.size, onFinish: finish, onCancel: cancel)
+            scrollPanel = panel
+            let session = ScrollCapture()
+            scroll = session
+            session.start(displayID: target.displayID, sourceRect: target.sourceRect, pixelSize: pixels.size,
+                          onUpdate: { [weak panel] update, preview in panel?.update(update, preview: preview) }) {
+                [weak self, weak session] result in
+                guard let self, let session, self.scroll === session else { return }
+                self.clearLiveCapture()
+                switch result {
+                case .success(let image): self.finishScreenshot(image, title: "长图", scrollScreen: screen)
+                case .failure(let error): self.feedback(error.localizedDescription)
+                }
+            }
+        } else {
+            hud = CaptureHUD(screen: screen, message: "正在准备\(mode.title)…", onFinish: finish, onCancel: cancel)
+            let status: (String) -> Void = { [weak hud] message in hud?.update(message) }
+            let session = RegionRecorder()
+            recorder = session
+            session.start(displayID: target.displayID, sourceRect: target.sourceRect, pixelSize: pixels.size,
+                          gif: mode == .gif, preferences: state.preferences.capture,
+                          onStatus: status) { [weak self, weak session] result in
+                guard let self, let session, self.recorder === session else {
+                    if case .success(let file) = result { try? FileManager.default.removeItem(at: file) }
+                    return
+                }
+                self.clearLiveCapture()
+                switch result {
+                case .success(let file): self.saveRecording(file, gif: mode == .gif)
+                case .failure(let error): self.feedback(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func stopLiveCapture() {
+        guard !stopping else { return }
+        stopping = true
+        hud?.finishing()
+        scrollPanel?.finishing()
+        scroll?.stop()
+        recorder?.stop()
+    }
+
+    private func clearLiveCapture() {
+        hideHUD()
+        scrollPanel?.dismiss()
+        scrollPanel = nil
+        liveMode = nil
+        stopping = false
+        recorder = nil
+        scroll = nil
+    }
+
+    private func copyLongImage(_ image: CGImage, screen: NSScreen) {
+        hud = CaptureHUD(screen: screen, message: "正在生成长图…")
+        task = Task { @MainActor in
+            let data = await Task.detached(priority: .userInitiated) {
+                NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+            }.value
+            guard !Task.isCancelled else { return }
+            task = nil
+            guard let data else { feedback("生成长图失败"); return }
+            copyPNG(data, message: "已复制长图 (\(image.width)×\(image.height))", showHUD: true)
+        }
+    }
+
+    private func saveRecording(_ file: URL, gif: Bool) {
+        recordingFile = file
+        let panel = NSSavePanel()
+        savePanel = panel
+        panel.allowedContentTypes = [gif ? .gif : .mpeg4Movie]
+        if let defaultDirectory { panel.directoryURL = defaultDirectory }
+        panel.nameFieldStringValue = Self.defaultFileStem() + (gif ? ".gif" : ".mp4")
+        panel.title = gif ? "保存 GIF" : "保存录屏"
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { [weak self] response in
+            guard let self, self.savePanel === panel else { return }
+            self.savePanel = nil
+            self.recordingFile = nil
+            let manager = FileManager.default
+            guard response == .OK, let url = panel.url else {
+                try? manager.removeItem(at: file)
+                return
+            }
+            do {
+                if manager.fileExists(atPath: url.path) {
+                    _ = try manager.replaceItemAt(url, withItemAt: file)
+                } else {
+                    try manager.moveItem(at: file, to: url)
+                }
+                self.feedback("已保存 \(url.lastPathComponent)")
+            } catch {
+                let alert = NSAlert(error: error)
+                alert.informativeText = "保存失败，请重新选择位置。\n\(error.localizedDescription)"
+                alert.runModal()
+                self.saveRecording(file, gif: gif)
+            }
+        }
     }
 
     // MARK: - Window picker
 
-    private func presentWindowPicker(choices: [WindowChoice], table: [CGWindowID: SCWindow]) {
-        guard !isOverlayActive else { return }
-        closeWindowPicker()
-        pickerWindows = table
-        let view = WindowPickerView(
-            windows: choices,
-            onSelect: { [weak self] id in self?.selectWindow(id: id) },
-            onCancel: { [weak self] in self?.closeWindowPicker() }
-        )
-        let hosting = NSHostingView(rootView: view)
-        hosting.sizingOptions = [.intrinsicContentSize]
-        hosting.layoutSubtreeIfNeeded()
-        let size = hosting.fittingSize
-        let width: CGFloat = 420
-        let height = max(120, ceil(size.height))
-        let panel = WindowPickerPanel(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isFloatingPanel = true
-        panel.isReleasedWhenClosed = false
-        panel.contentView = hosting
-        panel.setContentSize(NSSize(width: width, height: height))
-
-        let visible = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        panel.setFrameOrigin(NSPoint(
-            x: visible.midX - width / 2,
-            y: visible.midY - height / 2
-        ))
-        pickerHosting = hosting
-        pickerPanel = panel
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        pickerKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 {
-                self?.closeWindowPicker()
-                return nil
-            }
-            return event
-        }
-    }
-
-    private func closeWindowPicker() {
-        if let pickerKeyMonitor {
-            NSEvent.removeMonitor(pickerKeyMonitor)
-            self.pickerKeyMonitor = nil
-        }
-        pickerPanel?.orderOut(nil)
-        pickerPanel = nil
-        pickerHosting = nil
-        pickerWindows.removeAll()
+    private func pickWindow() {
+        let picker = WindowHover()
+        hover = picker
+        picker.show(onSelect: { [weak self] id in
+            self?.hover?.dismiss()
+            self?.hover = nil
+            self?.selectWindow(id: id)
+        }, onRegion: { [weak self] in
+            self?.hover?.dismiss()
+            self?.hover = nil
+            self?.perform(.region)
+        }, onCancel: { [weak self] in self?.cancelActiveCapture() })
     }
 
     private func selectWindow(id: CGWindowID) {
-        guard let window = pickerWindows[id] else {
-            closeWindowPicker()
-            return
-        }
-        let title = window.title ?? "窗口"
-        closeWindowPicker()
-        note("正在捕获窗口：\(title)…")
-        Task { [weak self] in
+        task = Task { @MainActor in
             do {
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                try Task.checkCancellation()
+                guard let window = content.windows.first(where: { $0.windowID == id }) else {
+                    task = nil
+                    feedback("窗口已关闭或不可见")
+                    return
+                }
                 let filter = SCContentFilter(desktopIndependentWindow: window)
-                let scale = NSScreen.screens
-                    .first(where: { $0.frame.intersects(window.frame) })?
-                    .backingScaleFactor ?? 2
+                let scale = CGFloat(filter.pointPixelScale)
                 let config = SCStreamConfiguration()
                 config.width = max(1, Int((window.frame.width * scale).rounded()))
                 config.height = max(1, Int((window.frame.height * scale).rounded()))
                 config.showsCursor = false
                 config.scalesToFit = false
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.writeToClipboard(image)
-                    self.note("已复制窗口截图：\(title) (\(image.width)×\(image.height))")
-                }
+                try Task.checkCancellation()
+                task = nil
+                finishScreenshot(image, title: "窗口截图")
             } catch {
-                DispatchQueue.main.async {
-                    self?.note("窗口截图失败：\(error.localizedDescription)")
-                }
+                guard !Task.isCancelled else { return }
+                task = nil
+                feedback("窗口截图失败：\(error.localizedDescription)")
             }
         }
     }
 
     // MARK: - Pasteboard & notes
 
-    private func writeToClipboard(_ image: CGImage) {
-        let rep = NSBitmapImageRep(cgImage: image)
+    @discardableResult
+    private func copyImage(_ image: CGImage, title: String) -> Bool {
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            feedback("生成 PNG 失败")
+            return false
+        }
+        return copyPNG(png, tiff: bitmap.representation(using: .tiff, properties: [:]),
+                       message: "已复制\(title) (\(image.width)×\(image.height))")
+    }
+
+    @discardableResult
+    private func copyPNG(_ data: Data, tiff: Data? = nil, message: String, showHUD: Bool = false) -> Bool {
+        let item = NSPasteboardItem()
+        guard item.setData(data, forType: .png) else { feedback("写入剪贴板失败"); return false }
+        if let tiff { item.setData(tiff, forType: .tiff) }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        if let png = rep.representation(using: .png, properties: [:]) {
-            pasteboard.setData(png, forType: .png)
-        }
-        if let tiff = rep.representation(using: .tiff, properties: [:]) {
-            pasteboard.setData(tiff, forType: .tiff)
+        guard pasteboard.writeObjects([item]) else { feedback("写入剪贴板失败"); return false }
+        if showHUD { feedback(message) } else { note(message) }
+        return true
+    }
+
+    private func hideHUD() {
+        hud?.orderOut(nil)
+        hud = nil
+    }
+
+    private func feedback(_ message: String) {
+        hideHUD()
+        note(message)
+        guard let screen = screenAtMouse() else { return }
+        let banner = CaptureHUD(screen: screen, message: message)
+        hud = banner
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self, weak banner] in
+            if self?.hud === banner { self?.hideHUD() }
         }
     }
 
@@ -836,11 +606,11 @@ final class CaptureController {
         return nil
     }
 
-    private static func defaultFileName() -> String {
+    private static func defaultFileStem() -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return "Glint-\(formatter.string(from: Date())).png"
+        return "Glint-\(formatter.string(from: Date()))"
     }
 
     private func note(_ text: String) {

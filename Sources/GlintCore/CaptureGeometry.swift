@@ -83,4 +83,32 @@ public enum CaptureGeometry {
             tailX: tail
         )
     }
+
+    /// 选框和可用屏幕都使用 AppKit 的全局点坐标。面板大小不随拼接进度跳动。
+    public static func scrollPreviewFrame(for selection: CGRect, in visibleFrame: CGRect) -> CGRect {
+        guard !visibleFrame.isEmpty else { return .zero }
+        let gap: CGFloat = 10
+        let bounds = visibleFrame.insetBy(dx: min(8, visibleFrame.width / 4), dy: min(8, visibleFrame.height / 4))
+        let right = bounds.maxX - selection.maxX - gap
+        let left = selection.minX - bounds.minX - gap
+        let height = min(bounds.height, max(284, min(460, selection.height)))
+        for width: CGFloat in [200, 156] {
+            guard max(left, right) >= width else { continue }
+            let x = right >= width ? selection.maxX + gap : selection.minX - gap - width
+            let y = min(max(selection.maxY - height, bounds.minY), bounds.maxY - height)
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
+
+        let below = selection.minY - bounds.minY - gap
+        let above = bounds.maxY - selection.maxY - gap
+        let room = max(above, below)
+        let compact = room < 210
+        let w = min(bounds.width, compact ? 256 : 200)
+        let h = compact ? min(92, bounds.height) : min(height, room)
+        let x = right >= left ? bounds.maxX - w : bounds.minX
+        // 整屏没有框外空间时，缩到遮挡最少的角落，仍可从背景拖开。
+        let y = below >= above ? max(bounds.minY, selection.minY - gap - h)
+                               : min(bounds.maxY - h, selection.maxY + gap)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
 }

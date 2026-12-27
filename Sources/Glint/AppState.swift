@@ -11,19 +11,19 @@ struct PinInfo: Identifiable, Equatable {
 }
 
 struct PaletteActions {
-    var captureRegion: () -> Void = {}
-    var captureWindow: () -> Void = {}
-    var captureScreen: () -> Void = {}
-    var pinFromClipboard: () -> Void = {}
+    var capture: (CaptureAction) -> Void = { _ in }
+    var openHotKeys: () -> Void = {}
     var openSettings: () -> Void = {}
     var closePanel: () -> Void = {}
     var togglePinPanel: () -> Void = {}
     var closeAllPins: () -> Void = {}
     var closePin: (UUID) -> Void = { _ in }
     var refreshNow: () -> Void = {}
+    var quit: () -> Void = {}
 }
 
 final class AppState: ObservableObject {
+    let preferences = Preferences()
     @Published var snapshot = MetricSnapshot()
     @Published var processes: [ProcessSample] = []
     @Published var history = History(capacity: 180)
@@ -31,8 +31,8 @@ final class AppState: ObservableObject {
     @Published var page: PanelPage = .home
     @Published var pinned = false
     @Published var pins: [PinInfo] = []
-    @Published var barWidth: Int = 0
     @Published var hotkeyError: String?
+    @Published var shortcuts: [CaptureAction: String] = [:]
     @Published var statusNote = "实时数据 · 等待采样"
     @Published var actionNote: String?
 
@@ -65,19 +65,6 @@ final class AppState: ObservableObject {
         if let data = try? JSONEncoder().encode(config) {
             defaults.set(data, forKey: Self.configKey)
         }
-    }
-
-    func setPlacement(_ placement: Placement, for module: ModuleID) {
-        var next = config
-        next[module] = placement
-        config = next
-    }
-
-    func applyPreset(_ preset: Preset) {
-        var next = preset.config
-        next.compact = config.compact
-        next.colorTint = config.colorTint
-        config = next
     }
 
     func postNote(_ text: String) {
