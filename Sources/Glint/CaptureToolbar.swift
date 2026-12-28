@@ -63,7 +63,7 @@ struct CaptureToolbar: View {
                 button("arrow.uturn.backward", "撤销  ⌘Z", .undo).disabled(!canUndo).opacity(canUndo ? 1 : 0.3)
                 button("arrow.uturn.forward", "重做  ⇧⌘Z", .redo).disabled(!canRedo).opacity(canRedo ? 1 : 0.3)
                 divider
-                button("xmark", "取消截图  Esc", .cancel)
+                button("xmark", "取消截图  Esc / 右键", .cancel)
                 button("pin", "贴图  F", .finish(.pin))
                 button("square.and.arrow.down", "保存  ⌘S", .finish(.save))
                 button("doc.on.doc", "复制  ⌘C", .finish(.copy), primary: true)

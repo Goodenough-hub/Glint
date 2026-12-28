@@ -54,6 +54,17 @@ struct CaptureFocusTests {
             app.sendEvent(event)
         }
 
+        // 返回 true 表示右键后截图界面已关闭。
+        func rightClickCancels(after action: () -> Void) -> Bool {
+            capture.presentOverlay(image: image, screen: screen, mode: .region)
+            action()
+            // 覆盖层在按下时就关闭，不再补发 rightMouseUp。
+            mouse(.rightMouseDown, 300, 300)
+            let closed = app.keyWindow == nil
+            if !closed { capture.cancelActiveCapture() }
+            return closed
+        }
+
         checkFocus("开始前")
         checkScreenFrame(screen, cancel: false)
         checkScreenFrame(screen, cancel: true)
@@ -75,6 +86,21 @@ struct CaptureFocusTests {
         precondition(pins.count == 1 && app.keyWindow == nil)
         pins.closeAll()
 
+        // 右键固定取消整次截图：不随标注工具状态分层，框选前后行为一致。
+        // 工具快捷键只在已有选区时生效，无选区时一律是移动模式。
+        precondition(rightClickCancels {}, "尚未框选时右键没有取消截图")
+        precondition(rightClickCancels {
+            mouse(.leftMouseDown, 80, 120)
+            mouse(.leftMouseDragged, 540, 360)
+            mouse(.leftMouseUp, 540, 360)
+        }, "已有选区、移动模式下右键没有取消截图")
+        precondition(rightClickCancels {
+            mouse(.leftMouseDown, 80, 120)
+            mouse(.leftMouseDragged, 540, 360)
+            mouse(.leftMouseUp, 540, 360)
+            key("a", 0)
+        }, "箭头工具激活时右键没有取消截图")
+
         capture.presentOverlay(image: image, screen: screen, mode: .region)
         checkFocus("再次截图")
         key(" ", 49)
@@ -83,6 +109,19 @@ struct CaptureFocusTests {
         key("\u{1b}", 53)
         checkFocus("取消后")
         precondition(app.keyWindow == nil)
+
+        // Esc 保持分层：标注工具激活时只退出工具，不取消截图；再次 Esc 才取消。
+        // 工具快捷键只在已有选区时生效，先框选再激活。
+        capture.presentOverlay(image: image, screen: screen, mode: .region)
+        mouse(.leftMouseDown, 80, 120)
+        mouse(.leftMouseDragged, 540, 360)
+        mouse(.leftMouseUp, 540, 360)
+        key("r", 15)
+        key("\u{1b}", 53)
+        precondition(app.keyWindow != nil, "标注工具激活时 Esc 不应直接取消截图")
+        key("\u{1b}", 53)
+        precondition(app.keyWindow == nil, "移动模式下 Esc 应取消截图")
+        checkFocus("Esc 分层取消后")
 
         // 同一轮事件中取消，不启动真实屏幕采集。
         capture.presentOverlay(image: image, screen: screen, mode: .scroll)

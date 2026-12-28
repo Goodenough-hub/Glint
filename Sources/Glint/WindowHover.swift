@@ -26,6 +26,7 @@ final class WindowHover {
             view.onClick = { [weak self] point in
                 if let window = self?.targets?.hit(at: point) { onSelect(window.id) }
             }
+            view.onRightClick = onCancel
             panel.contentView = view
             panel.setFrame(screen.frame, display: false)
             panels.append(panel)
@@ -102,6 +103,7 @@ final class WindowHover {
 private final class WindowHoverView: NSView {
     var onMove: ((CGPoint) -> Void)?
     var onClick: ((CGPoint) -> Void)?
+    var onRightClick: (() -> Void)?
     private var highlight = CGRect.null
     private var hint: String?
 
@@ -127,6 +129,8 @@ private final class WindowHoverView: NSView {
         if let window { onClick?(window.convertPoint(toScreen: event.locationInWindow)) }
     }
 
+    override func rightMouseDown(with event: NSEvent) { onRightClick?() }
+
     func update(frame: CGRect, hint: String?) {
         guard highlight != frame || self.hint != hint else { return }
         highlight = frame
@@ -149,7 +153,7 @@ private final class WindowHoverView: NSView {
             target.stroke()
         }
         guard let hint else { return }
-        let text = NSAttributedString(string: "\(hint)    空格  切换区域    Esc  取消", attributes: [
+        let text = NSAttributedString(string: "\(hint)    空格  切换区域    Esc / 右键  取消", attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
             .foregroundColor: Theme.nsFront,
         ])

@@ -111,6 +111,12 @@ final class CaptureOverlayView: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
+    /// 右键固定取消整次截图，不随标注工具状态分层，避免误触发工具切换。
+    override func rightMouseDown(with event: NSEvent) {
+        guard !finished else { return }
+        onCancel?()
+    }
+
     private func extendDraft(to point: CGPoint) {
         draft?.extend(to: CGPoint(x: min(max(point.x, selection.minX), selection.maxX),
                                   y: min(max(point.y, selection.minY), selection.maxY)))
@@ -183,6 +189,18 @@ final class CaptureOverlayView: NSView, NSTextFieldDelegate {
         refresh()
     }
 
+    /// Esc 分层出口：拖动中还原选区，标注工具激活时切回移动，否则取消截图。
+    private func handleEscape() {
+        if busy {
+            if let drag { selection = drag.selection }
+            drag = nil
+            draft = nil
+            refresh()
+        } else if brush.tool != .move {
+            perform(.tool(.move))
+        } else { onCancel?() }
+    }
+
     private func finish(_ destination: CapturePreferences.Destination?) {
         guard !finished, !busy, !selection.isEmpty else { return }
         finishText()
@@ -229,14 +247,7 @@ final class CaptureOverlayView: NSView, NSTextFieldDelegate {
             return false
         }
         if event.keyCode == 53 {
-            if busy {
-                if let drag { selection = drag.selection }
-                drag = nil
-                draft = nil
-                refresh()
-            } else if brush.tool != .move {
-                perform(.tool(.move))
-            } else { onCancel?() }
+            handleEscape()
             return true
         }
         guard mode == .region, !busy, flags.intersection([.control, .option]).isEmpty else { return false }
@@ -327,7 +338,7 @@ final class CaptureOverlayView: NSView, NSTextFieldDelegate {
         context.fillPath(using: .evenOdd)
         if selection.isEmpty {
             if drag == nil {
-                drawHint(mode == .region ? "拖动框选  ·  空格切换窗口  ·  Esc 取消" : "\(mode.title)  ·  拖动框选范围  ·  Esc 取消")
+                drawHint(mode == .region ? "拖动框选  ·  空格切换窗口  ·  Esc / 右键取消" : "\(mode.title)  ·  拖动框选范围  ·  Esc / 右键取消")
             }
             return
         }
@@ -351,7 +362,7 @@ final class CaptureOverlayView: NSView, NSTextFieldDelegate {
                 }
             }
             if selection.minY > 62 && visibleBars.allSatisfy({ $0.minY > 62 }) {
-                drawHint(brush.tool == .move ? "拖动移动选区  ·  双击复制  ·  C 取色  ·  F 贴图" : "\(brush.tool.item.title)  ·  按住空格移动选区  ·  Esc 退出工具")
+                drawHint(brush.tool == .move ? "拖动移动选区  ·  双击复制  ·  C 取色  ·  F 贴图  ·  右键取消" : "\(brush.tool.item.title)  ·  按住空格移动选区  ·  Esc 退出工具  ·  右键取消")
             }
         }
         drawSizeLabel(for: selection)
