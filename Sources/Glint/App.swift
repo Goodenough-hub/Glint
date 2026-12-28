@@ -168,6 +168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         monitor.onProcesses = { [weak self] samples in
             self?.state.updateProcesses(samples)
         }
+        monitor.onDiskFiles = { [weak self] files in
+            self?.state.updateDiskFiles(files)
+        }
     }
 
     private func wireStatusBar() {

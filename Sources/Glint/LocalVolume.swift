@@ -6,6 +6,12 @@ struct LocalVolume: Identifiable {
     let name: String
     let url: URL
 
+    /// 遍历文件时使用的根目录与需从结果路径中剥掉的前缀。启动卷的用户数据实际挂在
+    /// Data 卷上，`FileManager.enumerator` 不跨卷，从 `/` 出发到不了 `/Users`。
+    var scanRoot: (url: URL, pathPrefix: String) {
+        id == "/" ? (URL(fileURLWithPath: "/System/Volumes/Data"), "/System/Volumes/Data") : (url, "")
+    }
+
     private init?(_ url: URL) {
         guard let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .volumeNameKey, .volumeUUIDStringKey]),
               values.volumeIsLocal == true else { return nil }

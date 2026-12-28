@@ -26,6 +26,7 @@ final class AppState: ObservableObject {
     let preferences = Preferences()
     @Published var snapshot = MetricSnapshot()
     @Published var processes: [ProcessSample] = []
+    @Published var diskFiles: [DiskFileEntry] = []
     @Published var history = History(capacity: 180)
     @Published var hasSample = false
     @Published var page: PanelPage = .home
@@ -94,6 +95,10 @@ final class AppState: ObservableObject {
 
     func updateProcesses(_ samples: [ProcessSample]) {
         processes = samples
+    }
+
+    func updateDiskFiles(_ files: [DiskFileEntry]) {
+        diskFiles = files
     }
 
     func updatePins(_ pins: [PinInfo]) {

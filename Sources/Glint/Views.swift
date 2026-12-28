@@ -374,6 +374,50 @@ struct ProcessRowModel: Identifiable {
     let color: Color
 }
 
+/// 所选卷上最大的几个文件；名称 + 大小 + 相对最大值的比例条。
+struct DiskFileList: View {
+    let files: [DiskFileEntry]
+    var limit = DiskFileScanner.defaultLimit
+    var emptyText = "正在扫描所选卷…"
+
+    var body: some View {
+        let shown = Array(files.prefix(limit))
+        let maxBytes = shown.first?.bytes ?? 0
+        VStack(spacing: 4) {
+            if shown.isEmpty {
+                Text(emptyText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.sub)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+            } else {
+                ForEach(shown) { file in
+                    HStack(spacing: 7) {
+                        Text(file.name)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.front)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(file.directory)
+                        Spacer(minLength: 4)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Theme.soft).frame(width: 46, height: 4)
+                            Capsule()
+                                .fill(Theme.key)
+                                .frame(width: maxBytes > 0 ? max(2, 46 * CGFloat(file.bytes) / CGFloat(maxBytes)) : 0, height: 4)
+                        }
+                        Text(ByteFormat.compact(Double(file.bytes)))
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.sub)
+                            .frame(width: 52, alignment: .trailing)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Panel page content
 
 struct PanelView: View {
@@ -616,12 +660,15 @@ struct HomePage: View {
         case .disk:
             let disk = state.snapshot.disk
             VStack(alignment: .leading, spacing: 6) {
-                StackBar(segments: [StackBar.Segment(fraction: disk.usedRatio, color: Theme.key)], height: 7)
-                KeyValueGrid(items: [
-                    .init(label: "可用空间", value: disk.total > 0 ? ByteFormat.string(Double(disk.available)) : "--", color: Theme.key),
-                    .init(label: "已用空间", value: disk.total > 0 ? ByteFormat.string(Double(disk.used)) : "--"),
-                    .init(label: "总容量", value: disk.total > 0 ? ByteFormat.string(Double(disk.total)) : "--"),
-                ])
+                HStack(spacing: 10) {
+                    LegendItem(color: Theme.key, text: disk.total > 0 ? "已用 \(ByteFormat.compact(Double(disk.used)))" : "已用 --")
+                    LegendItem(color: Theme.soft, text: disk.total > 0 ? "可用 \(ByteFormat.compact(Double(disk.available)))" : "可用 --")
+                    Spacer()
+                    Text(disk.total > 0 ? ByteFormat.percent(disk.usedRatio * 100) : "--")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.sub)
+                }
+                DiskFileList(files: state.diskFiles, emptyText: disk.total > 0 ? "正在扫描所选卷…" : "监控卷不可用")
             }
         case .network:
             let unit = preferences.monitor.network
@@ -1375,9 +1422,19 @@ struct DiskPage: View {
             }
 
             PlainCard(padding: 9) {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionHeader(title: "最大文件 Top 5", right: "打开面板时刷新")
+                    DiskFileList(
+                        files: state.diskFiles,
+                        emptyText: disk.total > 0 ? "正在扫描所选卷…" : "监控卷不可用"
+                    )
+                }
+            }
+
+            PlainCard(padding: 9) {
                 VStack(alignment: .leading, spacing: 2) {
                     SectionHeader(title: "采样范围")
-                    Text("仅采集所选卷的容量与可用空间。在「偏好设置 › 系统监控」中可切换监控卷。")
+                    Text("仅采集所选卷的容量与可用空间，并遍历该卷列出最大的 5 个文件（不含隐藏文件）。在「偏好设置 › 系统监控」中可切换监控卷。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.sub)
                         .fixedSize(horizontal: false, vertical: true)

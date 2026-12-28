@@ -6,6 +6,7 @@ private func runDiagnosticDump() -> Never {
     let monitor = SystemMonitor()
     var latest = MetricSnapshot()
     var processes: [ProcessSample] = []
+    var diskFiles: [DiskFileEntry] = []
     var samples = 0
 
     monitor.onSnapshot = { snapshot in
@@ -14,6 +15,9 @@ private func runDiagnosticDump() -> Never {
     }
     monitor.onProcesses = { samplesFromMonitor in
         processes = samplesFromMonitor
+    }
+    monitor.onDiskFiles = { files in
+        diskFiles = files
     }
 
     monitor.start()
@@ -34,6 +38,9 @@ private func runDiagnosticDump() -> Never {
     print(String(format: "load=%.2f/%.2f/%.2f model=%@", load.0, load.1, load.2, latest.cpuName))
     print("available=\(latest.memory.available) total=\(latest.memory.total) used=\(latest.memory.used) pressure=\(latest.memory.pressureTitle) swap=\(latest.memory.swapUsed)/\(latest.memory.swapTotal)")
     print("disk=\(latest.disk.name) available=\(latest.disk.available) total=\(latest.disk.total)")
+    for file in diskFiles {
+        print("  file=\(file.bytes) \(file.path)")
+    }
     print("network interface=\(latest.network.interface) ip=\(latest.network.ipv4) down=\(latest.network.downPerSecond) up=\(latest.network.upPerSecond) totalDown=\(latest.network.totalDown) totalUp=\(latest.network.totalUp)")
     print("processes=\(processes.count)")
     for sample in processes.prefix(3) {

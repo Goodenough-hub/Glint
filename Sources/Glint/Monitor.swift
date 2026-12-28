@@ -6,8 +6,11 @@ import GlintCore
 final class SystemMonitor {
     var onSnapshot: ((MetricSnapshot) -> Void)?
     var onProcesses: (([ProcessSample]) -> Void)?
+    var onDiskFiles: (([DiskFileEntry]) -> Void)?
 
     private let queue = DispatchQueue(label: "app.glint.monitor", qos: .utility)
+    private let fileQueue = DispatchQueue(label: "app.glint.diskfiles", qos: .utility)
+    private var diskFileGeneration = 0
     private var timer: DispatchSourceTimer?
     private var processTimer: DispatchSourceTimer?
     private var foreground = false
@@ -22,6 +25,7 @@ final class SystemMonitor {
     private var previousNetworkTime: TimeInterval?
     private var cachedDisk = DiskReading()
     private var lastDiskSample = Date.distantPast
+    private var diskFiles: [DiskFileEntry] = []
     private var previousProcessCPU: [Int32: (start: UInt64, total: UInt64)] = [:]
     private var previousProcessNet: [Int32: ProcessNetworkCounter.Entry] = [:]
     private var previousProcessTime: TimeInterval = 0
@@ -82,6 +86,8 @@ final class SystemMonitor {
                 // 打开面板立即建立进程与带宽基线，0.6 秒后的首轮即可显示速率与 CPU%。
                 self.sampleProcesses()
                 self.scheduleProcessTimer()
+                // 首次打开面板不等 60 秒缓存窗口，立刻扫描一次最大文件。
+                if self.diskFiles.isEmpty { self.scheduleDiskFileScan() }
             } else {
                 self.processTimer?.cancel()
                 self.processTimer = nil
@@ -158,6 +164,8 @@ final class SystemMonitor {
         if now.timeIntervalSince(lastDiskSample) >= 60 {
             cachedDisk = readDisk()
             lastDiskSample = now
+            // 全卷遍历很重，只在面板打开时扫描；关闭面板后沿用上次结果。
+            if foreground { scheduleDiskFileScan() }
         }
 
         var loads = [Double](repeating: 0, count: 3)
@@ -307,6 +315,21 @@ final class SystemMonitor {
     private func refreshDisk() {
         lastDiskSample = .distantPast
         sample()
+    }
+
+    /// 在后台队列扫描所选卷上的最大文件；用 generation 丢弃切换卷或重启后的过期结果。
+    private func scheduleDiskFileScan() {
+        diskFileGeneration += 1
+        let generation = diskFileGeneration
+        let root = LocalVolume.selected(id: preferences.volumeID)?.scanRoot
+        fileQueue.async { [weak self] in
+            let files = root.map { DiskFileScanner.scan(root: $0.url, pathPrefix: $0.pathPrefix) } ?? []
+            self?.queue.async { [weak self] in
+                guard let self, self.diskFileGeneration == generation else { return }
+                self.diskFiles = files
+                DispatchQueue.main.async { self.onDiskFiles?(files) }
+            }
+        }
     }
 
     private func readDisk() -> DiskReading {
