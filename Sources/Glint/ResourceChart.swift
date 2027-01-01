@@ -10,6 +10,7 @@ struct ResourceChart: View {
     let history: History
     let metric: ResourceMetric
     let unit: MonitorPreferences.Network
+    let plotHeight: CGFloat
     @StateObject private var selection = ChartSelection()
 
     private var labels: (title: String, first: String, second: String) {
@@ -68,10 +69,10 @@ struct ResourceChart: View {
                     Spacer()
                     Text("0")
                 }
-                .frame(height: 112)
+                .frame(height: plotHeight + 12)
                 VStack(spacing: 7) {
                     plot(trend, cursor: cursor)
-                        .frame(height: 100)
+                        .frame(height: plotHeight)
                         .padding(.top, 6)
                     HStack {
                         if !trend.points.isEmpty {

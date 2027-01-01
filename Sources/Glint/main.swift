@@ -14,7 +14,7 @@ private func runDiagnosticDump() -> Never {
         samples += 1
     }
     monitor.onProcesses = { samplesFromMonitor in
-        processes = samplesFromMonitor
+        processes = samplesFromMonitor.resources
     }
     monitor.onDiskFiles = { files, _ in
         diskFiles = files
@@ -38,12 +38,12 @@ private func runDiagnosticDump() -> Never {
     print(String(format: "load=%.2f/%.2f/%.2f model=%@", load.0, load.1, load.2, latest.cpuName))
     print("available=\(latest.memory.available) total=\(latest.memory.total) used=\(latest.memory.used) pressure=\(latest.memory.pressureTitle) swap=\(latest.memory.swapUsed)/\(latest.memory.swapTotal)")
     print("disk=\(latest.disk.name) available=\(latest.disk.available) total=\(latest.disk.total)")
-    for file in diskFiles {
+    for file in diskFiles.prefix(DiskFileScanner.defaultLimit) {
         print("  file=\(file.bytes) \(file.path)")
     }
     print("network interface=\(latest.network.interface) ip=\(latest.network.ipv4) down=\(latest.network.downPerSecond) up=\(latest.network.upPerSecond) totalDown=\(latest.network.totalDown) totalUp=\(latest.network.totalUp)")
     print("processes=\(processes.count)")
-    for sample in processes.prefix(3) {
+    for sample in ProcessSample.topByCPU(processes, limit: 3) {
         print("  pid=\(sample.pid) \(sample.name) cpu=\(String(format: "%.1f", sample.cpuPercent))% footprint=\(sample.footprint)")
     }
     exit(0)

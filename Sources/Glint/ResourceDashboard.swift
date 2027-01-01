@@ -76,7 +76,7 @@ struct ResourceTabs: View {
                 Text(detail).font(.system(size: 12)).foregroundStyle(Theme.sub)
             }
             .lineLimit(1).minimumScaleFactor(0.68).monospacedDigit()
-            .padding(.horizontal, 13).padding(.vertical, 12)
+            .padding(.horizontal, 13).padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.card, in: shape)
@@ -118,7 +118,14 @@ struct ResourceDetail: View {
     private var unit: MonitorPreferences.Network { state.preferences.monitor.network }
 
     var body: some View {
-        VStack(spacing: 14) {
+        GeometryReader { proxy in
+            detail(plotHeight: min(100, max(50, (proxy.size.height - 400) / 3)))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private func detail(plotHeight: CGFloat) -> some View {
+        VStack(spacing: 12) {
             if !state.hasSample {
                 unavailable("正在获取本机数据…")
             } else if metric == .network && snapshot.network.interface.isEmpty {
@@ -126,9 +133,9 @@ struct ResourceDetail: View {
             } else if metric == .memory && snapshot.memory.total == 0 {
                 unavailable("暂时无法读取内存数据")
             } else {
-                PlainCard(padding: 16) {
-                    VStack(spacing: 12) {
-                        ResourceChart(history: state.history, metric: metric, unit: unit)
+                PlainCard(padding: 14) {
+                    VStack(spacing: 10) {
+                        ResourceChart(history: state.history, metric: metric, unit: unit, plotHeight: plotHeight)
                         Divider()
                         switch metric {
                         case .cpu: cpu
@@ -137,11 +144,11 @@ struct ResourceDetail: View {
                         case .network: network
                         }
                     }
-                }
+                }.fixedSize(horizontal: false, vertical: true)
                 if metric == .disk {
                     if snapshot.disk.total > 0 { LargeFiles(state: state) }
                 } else {
-                    ResourceProcesses(samples: state.processes, metric: metric, unit: unit)
+                    ResourceProcesses(snapshot: state.processSnapshot, metric: metric, unit: unit)
                 }
             }
         }
@@ -166,7 +173,7 @@ struct ResourceDetail: View {
                 let count = snapshot.perCore.count
                 let rows = (count + 7) / 8
                 let columns = (count + rows - 1) / rows
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 9) {
+                let grid = LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 9) {
                     ForEach(Array(snapshot.perCore.enumerated()), id: \.offset) { index, core in
                         VStack(spacing: 4) {
                             HStack(spacing: 2) {
@@ -184,6 +191,11 @@ struct ResourceDetail: View {
                         .accessibilityLabel("核心 \(index + 1) 使用率 \(ByteFormat.percent(core.active))")
                         .help("核心 \(index + 1) · 用户 \(ByteFormat.percent(core.user)) · 系统 \(ByteFormat.percent(core.system))")
                     }
+                }
+                if rows > 2 {
+                    ScrollView { grid }.frame(height: 54)
+                } else {
+                    grid
                 }
             }
         }
@@ -253,87 +265,24 @@ struct ResourceDetail: View {
 
 private func bytes(_ count: UInt64) -> String { ByteFormat.string(Double(count)) }
 
-private struct ResourceProcesses: View {
-    let samples: [ProcessSample]
-    let metric: ResourceMetric
-    let unit: MonitorPreferences.Network
-
-    private var ranked: ArraySlice<ProcessSample> {
-        switch metric {
-        case .cpu: ProcessSample.topByCPU(samples, limit: 5)
-        case .memory: ProcessSample.topByFootprint(samples, limit: 5)
-        case .network: ProcessSample.topByNetwork(samples, limit: 5)
-        case .disk: []
-        }
-    }
-
-    private var description: String {
-        switch metric {
-        case .cpu: "单核满载为 100%"
-        case .memory: "按物理内存占用排序"
-        case .network: "全部外部接口 · 按上下行总速率排序"
-        case .disk: ""
-        }
-    }
-
-    var body: some View {
-        let rows = ranked
-        return PlainCard(padding: 16) {
-            VStack(spacing: 9) {
-                HStack {
-                    Text(metric.label + "占用最高的进程").font(.system(size: 14, weight: .semibold))
-                    Spacer()
-                    Text(description).font(.system(size: 12)).foregroundStyle(Theme.sub)
-                }
-                if let top = rows.first {
-                    row(nil, top: top).font(.system(size: 11)).foregroundStyle(Theme.sub)
-                    ForEach(rows) { process in
-                        row(process, top: top).font(.system(size: 12.5))
-                    }
-                } else {
-                    Text(samples.isEmpty ? "等待进程采样…" : "当前没有占用带宽的进程")
-                        .foregroundStyle(Theme.sub).padding(.vertical, 12)
-                }
-            }
-        }
-    }
-
-    private func row(_ process: ProcessSample?, top: ProcessSample) -> some View {
-        HStack(spacing: 12) {
-            Text(process?.name ?? "进程名称").lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(process.map { String($0.pid) } ?? "PID")
-                .foregroundStyle(Theme.sub).frame(width: 54, alignment: .trailing)
-            if metric == .network {
-                Text(process.map { unit.rate($0.netDownPerSecond) } ?? "↓ 下载")
-                    .frame(width: 112, alignment: .trailing)
-                Text(process.map { unit.rate($0.netUpPerSecond) } ?? "↑ 上传")
-                    .frame(width: 112, alignment: .trailing)
-            } else {
-                let cpu = metric == .cpu
-                if let process {
-                    let share = cpu ? process.cpuPercent / max(0.01, top.cpuPercent)
-                                    : Double(process.footprint) / Double(max(1, top.footprint))
-                    StackBar(segments: [.init(fraction: share, color: metric.accent)], height: 5)
-                        .frame(width: 128)
-                    Text(cpu ? String(format: "%.1f%%", process.cpuPercent) : bytes(process.footprint))
-                        .frame(width: 84, alignment: .trailing)
-                } else {
-                    Text(cpu ? "CPU" : "内存").frame(width: 224, alignment: .trailing)
-                }
-            }
-        }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-    }
+private final class FileListOptions: ObservableObject {
+    @Published var limit = DiskFileScanner.dashboardLimits[0]
 }
 
 private struct LargeFiles: View {
     @ObservedObject var state: AppState
+    @StateObject private var options = FileListOptions()
 
     var body: some View {
-        PlainCard(padding: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("监控卷中最大的 5 个文件").font(.system(size: 14, weight: .semibold))
+        PlainCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Text("卷内大文件").font(.system(size: 14, weight: .semibold))
+                    Picker("显示数量", selection: $options.limit) {
+                        ForEach(DiskFileScanner.dashboardLimits, id: \.self) { count in
+                            Text("前 \(count) 个").tag(count)
+                        }
+                    }.labelsHidden().controlSize(.small).fixedSize()
                     Spacer()
                     switch state.diskScan {
                     case .idle:
@@ -352,21 +301,33 @@ private struct LargeFiles: View {
                     } else {
                         Text("仅扫描有权访问的非隐藏文件。扫描大容量卷可能需要几分钟。").foregroundStyle(Theme.sub)
                     }
-                }
-                ForEach(state.diskFiles) { file in
-                    HStack(spacing: 12) {
-                        Image(systemName: "doc").foregroundStyle(Theme.sub)
-                        Text(file.name).truncationMode(.middle)
-                        Spacer()
-                        Text(bytes(file.bytes)).monospacedDigit().fontWeight(.medium)
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.path)])
-                        } label: {
-                            Label("在访达中显示", systemImage: "magnifyingglass").labelStyle(.iconOnly)
-                        }.buttonStyle(.plain).help("在访达中显示")
-                    }.lineLimit(1).help(file.path)
+                } else {
+                    Divider()
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(state.diskFiles.prefix(options.limit)) { file in
+                                fileRow(file)
+                            }
+                        }
+                    }.id(options.limit)
                 }
             }.font(.system(size: 12))
         }
+    }
+
+    private func fileRow(_ file: DiskFileEntry) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc").foregroundStyle(Theme.sub)
+            Text(file.name).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+            Text(file.directory).foregroundStyle(Theme.sub).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(bytes(file.bytes)).monospacedDigit().fontWeight(.medium)
+                .frame(width: 74, alignment: .trailing)
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.path)])
+            } label: {
+                Label("在访达中显示", systemImage: "magnifyingglass").labelStyle(.iconOnly)
+            }.buttonStyle(.plain).help("在访达中显示")
+        }.lineLimit(1).help(file.path).padding(.trailing, 12).frame(height: 29)
     }
 }

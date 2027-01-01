@@ -30,6 +30,20 @@ struct DiskFileScannerTests {
         #expect(result.map(\.bytes) == [300, 200, 100])
     }
 
+    @Test("一次扫描覆盖主窗口三档数量，菜单栏仍显示前五个")
+    func dashboardLimits() throws {
+        let root = try makeTree((1...125).map { ("file-\($0)", $0) })
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = DiskFileScanner.scan(root: root, limit: DiskFileScanner.dashboardLimit)
+        #expect(files.count == 100)
+        #expect(DiskFileScanner.dashboardLimits == [10, 50, 100])
+        for limit in DiskFileScanner.dashboardLimits {
+            #expect(files.prefix(limit).map(\.bytes) == (1...limit).map { UInt64(126 - $0) })
+        }
+        #expect(DiskFileScanner.defaultLimit == 5)
+        #expect(DiskFileScanner.scan(root: root) == Array(files.prefix(5)))
+    }
+
     @Test("同大小时按路径字典序稳定排序")
     func tieBreakByPath() throws {
         let root = try makeTree([("z.bin", 100), ("a.bin", 100), ("m.bin", 100)])

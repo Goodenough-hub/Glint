@@ -26,7 +26,8 @@ struct PaletteActions {
 final class AppState: ObservableObject {
     let preferences = Preferences()
     @Published var snapshot = MetricSnapshot()
-    @Published var processes: [ProcessSample] = []
+    @Published var processSnapshot = ProcessSnapshot()
+    var processes: [ProcessSample] { processSnapshot.panel }
     @Published var diskFiles: [DiskFileEntry] = []
     @Published var diskScan: DiskScanStatus = .idle
     @Published var history = History(capacity: 180)
@@ -97,8 +98,8 @@ final class AppState: ObservableObject {
         statusNote = "实时数据 · \(DurationFormat.clock(snapshot.sampledAt)) 采样"
     }
 
-    func updateProcesses(_ samples: [ProcessSample]) {
-        processes = samples
+    func updateProcesses(_ snapshot: ProcessSnapshot) {
+        processSnapshot = snapshot
     }
 
     func updateDiskFiles(_ files: [DiskFileEntry]) {

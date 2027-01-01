@@ -50,8 +50,9 @@ final class SettingsWindow: NSWindow {
         session = SettingsSession(page: page)
         editor = LayoutEditor(state: state)
         self.hotKeys = hotKeys
+        let height = page == .dashboard ? min(816, (NSScreen.main?.visibleFrame.height ?? 848) - 32) : 696
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 940, height: 696),
+            contentRect: NSRect(x: 0, y: 0, width: 940, height: max(584, height)),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -76,7 +77,19 @@ final class SettingsWindow: NSWindow {
         case "w": performClose(nil)
         case "z" where page == .layout: editor.undo()
         case "q": NSApp.terminate(nil)
-        default: return super.performKeyEquivalent(with: event)
+        default:
+            // 菜单栏应用没有标准「编辑」菜单，由搜索框的文本编辑器处理快捷键。
+            guard page == .dashboard, let text = firstResponder as? NSTextView, text.isFieldEditor else {
+                return super.performKeyEquivalent(with: event)
+            }
+            switch event.charactersIgnoringModifiers {
+            case "a": text.selectAll(nil)
+            case "c": text.copy(nil)
+            case "x": text.cut(nil)
+            case "v": text.pasteAsPlainText(nil)
+            case "z": text.undoManager?.undo()
+            default: return super.performKeyEquivalent(with: event)
+            }
         }
         return true
     }
@@ -111,21 +124,26 @@ private struct SettingsView: View {
             sidebar
             Divider()
             VStack(spacing: 0) {
-                header.padding(.horizontal, 26).frame(height: 72)
+                header.padding(.horizontal, 26).frame(height: session.page == .dashboard ? 62 : 72)
                 if session.page == .dashboard {
                     ResourceTabs(state: editor.state, selection: $session.metric)
                         .frame(maxWidth: 844)
                         .padding(.horizontal, 26)
-                        .padding(.bottom, 14)
-                }
-                ScrollView {
-                    content
+                        .padding(.bottom, 12)
+                    content.id(session.metric)
                         .frame(maxWidth: 844, alignment: .leading)
                         .padding(.horizontal, 26)
-                        .padding(.bottom, session.page == .dashboard ? 12 : 22)
-                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 16)
+                } else {
+                    ScrollView {
+                        content
+                            .frame(maxWidth: 844, alignment: .leading)
+                            .padding(.horizontal, 26)
+                            .padding(.bottom, 22)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .id(session.page)
                 }
-                .id(session.page == .dashboard ? session.metric.rawValue : session.page.rawValue)
             }
         }
         .background(Color.glint(light: 0xFAFBFA, dark: 0x1E2827))

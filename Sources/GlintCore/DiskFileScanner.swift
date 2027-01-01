@@ -24,6 +24,9 @@ public struct DiskFileEntry: Equatable, Identifiable, Sendable {
 /// 在所选卷上找出占用最大的文件。纯逻辑：遍历、保留最大的 N 个。
 public enum DiskFileScanner {
     public static let defaultLimit = 5
+    // 扫描时一次保留最大档，主窗口切换数量只需截取前缀。
+    public static let dashboardLimits = [10, 50, 100]
+    public static let dashboardLimit = dashboardLimits.max() ?? defaultLimit
 
     /// 扫描 `root` 下的常规文件，返回最大的 `limit` 个（按字节数降序，同大小按路径升序）。
     /// - Parameters:

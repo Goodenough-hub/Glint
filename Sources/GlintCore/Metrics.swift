@@ -149,6 +149,7 @@ public struct NetworkReading: Equatable, Sendable {
 
 public struct ProcessSample: Equatable, Sendable, Identifiable {
     public var pid: Int32
+    public let startTime: UInt64?
     public var name: String
     public var cpuPercent: Double
     public var footprint: UInt64
@@ -164,9 +165,11 @@ public struct ProcessSample: Equatable, Sendable, Identifiable {
         cpuPercent: Double,
         footprint: UInt64,
         netDownPerSecond: Double = 0,
-        netUpPerSecond: Double = 0
+        netUpPerSecond: Double = 0,
+        startTime: UInt64? = nil
     ) {
         self.pid = pid
+        self.startTime = startTime
         self.name = name
         self.cpuPercent = cpuPercent
         self.footprint = footprint

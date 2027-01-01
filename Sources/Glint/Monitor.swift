@@ -9,7 +9,7 @@ enum DiskScanStatus {
 
 final class SystemMonitor {
     var onSnapshot: ((MetricSnapshot) -> Void)?
-    var onProcesses: (([ProcessSample]) -> Void)?
+    var onProcesses: ((ProcessSnapshot) -> Void)?
     var onDiskFiles: (([DiskFileEntry], DiskScanStatus) -> Void)?
 
     private let queue = DispatchQueue(label: "app.glint.monitor", qos: .utility)
@@ -355,7 +355,8 @@ final class SystemMonitor {
         let previous = diskFiles
         DispatchQueue.main.async { [weak self] in self?.onDiskFiles?(previous, .scanning) }
         fileQueue.async { [weak self] in
-            let files = DiskFileScanner.scan(root: root.url, pathPrefix: root.pathPrefix) { scan.isCancelled }
+            let files = DiskFileScanner.scan(root: root.url, limit: DiskFileScanner.dashboardLimit,
+                                             pathPrefix: root.pathPrefix) { scan.isCancelled }
             self?.queue.async { [weak self] in
                 guard let self, self.diskScan === scan else { return }
                 self.diskScan = nil
@@ -490,26 +491,33 @@ final class SystemMonitor {
         )
     }
 
+    /// 枚举期间可能有进程启动。缓冲区刚好用满时扩大后重试，避免静默截断。
+    private static func processIDs() -> ArraySlice<pid_t> {
+        var capacity = max(256, Int(proc_listallpids(nil, 0)) + 64)
+        while true {
+            var ids = [pid_t](repeating: 0, count: capacity)
+            let count = ids.withUnsafeMutableBytes { buffer in
+                Int(proc_listallpids(buffer.baseAddress, Int32(buffer.count)))
+            }
+            guard count >= capacity else { return ids.prefix(max(0, count)) }
+            capacity *= 2
+        }
+    }
+
     private func sampleProcesses() {
         guard demand.processes else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = previousProcessTime > 0 ? max(0.05, now - previousProcessTime) : 0
 
-        var pids = [pid_t](repeating: 0, count: 2048)
-        let count = pids.withUnsafeMutableBytes { buffer in
-            proc_listallpids(buffer.baseAddress, Int32(buffer.count))
-        }
-        guard count > 0 else { return }
-        let limit = min(Int(count), pids.count)
+        let pids = Self.processIDs()
 
         var nextCPU: [Int32: (start: UInt64, total: UInt64)] = [:]
         var startsByPID: [Int32: UInt64] = [:]
         var namesByPID: [Int32: String] = [:]
         var samples: [ProcessSample] = []
-        samples.reserveCapacity(limit)
+        samples.reserveCapacity(pids.count)
 
-        for index in 0..<limit {
-            let pid = pids[index]
+        for pid in pids {
             guard pid > 0 else { continue }
             var info = rusage_info_v4()
             let result = withUnsafeMutablePointer(to: &info) { pointer in
@@ -521,7 +529,7 @@ final class SystemMonitor {
             }
             guard result == 0 else { continue }
 
-            guard let name = Self.processName(pid: pid) else { continue }
+            let name = Self.processName(pid: pid) ?? "进程 \(pid)"
 
             let totalCPU = info.ri_user_time &+ info.ri_system_time
             let start = info.ri_proc_start_abstime
@@ -538,7 +546,8 @@ final class SystemMonitor {
                 pid: pid,
                 name: name,
                 cpuPercent: cpuPercent,
-                footprint: info.ri_phys_footprint
+                footprint: info.ri_phys_footprint,
+                startTime: start
             ))
         }
 
@@ -556,6 +565,7 @@ final class SystemMonitor {
             }
         }
         let netRates = ProcessNetworkCounter.rates(current: currentNet, previous: previousProcessNet, elapsed: elapsed)
+        var networkOnly: [ProcessSample] = []
         if !netRates.isEmpty {
             var indexByPID: [Int32: Int] = [:]
             indexByPID.reserveCapacity(samples.count)
@@ -568,7 +578,7 @@ final class SystemMonitor {
                     samples[idx].netUpPerSecond = rate.upPerSecond
                 } else {
                     // 无权读取 rusage 的系统守护进程（如 mDNSResponder）仍保留其真实带宽读数。
-                    samples.append(ProcessSample(
+                    networkOnly.append(ProcessSample(
                         pid: pid,
                         name: rate.name,
                         cpuPercent: 0,
@@ -584,20 +594,13 @@ final class SystemMonitor {
         previousProcessNet = currentNet
         previousProcessTime = now
         if elapsed == 0 && !demand.panel {
-            DispatchQueue.main.async { [weak self] in self?.onProcesses?([]) }
+            DispatchQueue.main.async { [weak self] in self?.onProcesses?(ProcessSnapshot()) }
             return
         }
 
-        let topCPU = ProcessSample.topByCPU(samples, limit: 10)
-        let topMemory = ProcessSample.topByFootprint(samples, limit: 10)
-        let topNetwork = ProcessSample.topByNetwork(samples, limit: 10)
-        var merged: [ProcessSample] = []
-        var seen = Set<Int32>()
-        for sample in topCPU + topMemory + topNetwork where seen.insert(sample.pid).inserted {
-            merged.append(sample)
-        }
+        let snapshot = ProcessSnapshot(resources: samples, networkOnly: networkOnly)
         DispatchQueue.main.async { [weak self] in
-            self?.onProcesses?(merged)
+            self?.onProcesses?(snapshot)
         }
     }
 
