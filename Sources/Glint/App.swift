@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshStatusBar()
 
         if state.preferences.general.shouldOpenSettings(layout: state.config) {
-            showSettings()
+            showSettings(startPage)
         }
     }
 
@@ -94,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showSettings(settingsWindow?.page ?? .layout)
+        showSettings(settingsWindow?.page ?? startPage)
         return false
     }
 
@@ -153,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             refreshNow: { [weak self] in
                 self?.monitor.refreshNow()
             },
+            scanDisk: { [weak self] in self?.monitor.scanDisk() },
             quit: {
                 NSApp.terminate(nil)
             }
@@ -168,8 +169,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         monitor.onProcesses = { [weak self] samples in
             self?.state.updateProcesses(samples)
         }
-        monitor.onDiskFiles = { [weak self] files in
+        monitor.onDiskFiles = { [weak self] files, status in
             self?.state.updateDiskFiles(files)
+            self?.state.diskScan = status
         }
     }
 
@@ -183,9 +185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func wirePanel() {
-        panelController.onVisibilityChange = { [weak self] entryID in
+        panelController.onVisibilityChange = { [weak self] _ in
             guard let self else { return }
-            self.monitor.setForeground(entryID != nil)
+            self.updateMonitorDemand()
             self.refreshStatusBar()
         }
     }
@@ -218,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             queue: .main
         ) { [weak self] _ in
             self?.monitor.resetBaseline()
-            self?.monitor.setForeground(self?.panelController.isVisible == true)
+            self?.updateMonitorDemand()
             self?.monitor.refreshNow()
         }
         powerObserver = NotificationCenter.default.addObserver(
@@ -307,11 +309,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: - Settings window
 
+    private var startPage: SettingsPage {
+        state.config.barModuleCount == 0 ? .layout : .dashboard
+    }
+
+    private func updateMonitorDemand() {
+        monitor.setDemand(MonitorDemand(panel: panelController.isVisible, dashboard: settingsWindow?.visibleMetric))
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        updateMonitorDemand()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        updateMonitorDemand()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        updateMonitorDemand()
+    }
+
     private func showSettings(_ page: SettingsPage = .layout) {
         if panelController.isVisible { panelController.close() }
         if settingsWindow == nil {
             let window = SettingsWindow(state: state, hotKeys: hotKeys, page: page)
             window.delegate = self
+            window.onMonitorChange = { [weak self] in self?.updateMonitorDemand() }
             window.center()
             settingsWindow = window
         }
@@ -319,6 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.page = page
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+        updateMonitorDemand()
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -326,5 +350,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let window = notification.object as? SettingsWindow, window === settingsWindow else { return }
         window.contentView = nil
         settingsWindow = nil
+        updateMonitorDemand()
     }
 }

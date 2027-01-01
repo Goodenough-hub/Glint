@@ -71,6 +71,19 @@ struct DiskFileScannerTests {
         #expect(truncated.allSatisfy { full.contains($0) })
     }
 
+    @Test("切换卷取消遍历后不发布之前卷的部分结果")
+    func cancellation() throws {
+        let root = try makeTree([("a.bin", 100), ("b.bin", 200)])
+        defer { try? FileManager.default.removeItem(at: root) }
+        var count = 0
+        let result = DiskFileScanner.scan(root: root) {
+            count += 1
+            return count == 2
+        }
+        #expect(count == 2)
+        #expect(result.isEmpty)
+    }
+
     @Test("目录与符号链接不计入")
     func skipsDirectoriesAndLinks() throws {
         let root = try makeTree([("real.bin", 500)])

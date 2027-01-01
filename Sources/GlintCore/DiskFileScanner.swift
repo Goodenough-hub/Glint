@@ -32,12 +32,14 @@ public enum DiskFileScanner {
     ///   - maxEntries: 最多访问的目录项数；默认不限制，仅在测试中用于构造截断场景。
     ///   - pathPrefix: 从返回路径中剥掉的前缀。启动卷从 Data 卷遍历时路径形如
     ///     `/System/Volumes/Data/Users/...`，剥掉后才是用户看到的 `/Users/...`。
+    ///   - isCancelled: 切换卷时终止旧遍历，不返回部分结果。
     /// - Returns: 按 bytes 降序的条目；扫描失败或为空时返回 `[]`。
     public static func scan(
         root: URL,
         limit: Int = defaultLimit,
         maxEntries: Int = .max,
-        pathPrefix: String = ""
+        pathPrefix: String = "",
+        isCancelled: () -> Bool = { false }
     ) -> [DiskFileEntry] {
         guard limit > 0, maxEntries > 0,
               let enumerator = FileManager.default.enumerator(
@@ -47,6 +49,7 @@ public enum DiskFileScanner {
         var top = TopList(limit: limit)
         var visited = 0
         for case let url as URL in enumerator {
+            if isCancelled() { return [] }
             visited += 1
             if visited > maxEntries { break }
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),

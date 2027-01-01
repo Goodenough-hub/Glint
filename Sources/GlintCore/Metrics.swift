@@ -174,6 +174,13 @@ public struct ProcessSample: Equatable, Sendable, Identifiable {
         self.netUpPerSecond = max(0, netUpPerSecond.isFinite ? netUpPerSecond : 0)
     }
 
+    /// proc_pid_rusage 的时间单位为 Mach tick。多线程进程可以超过单核的 100%。
+    public static func cpuUsage(ticks: UInt64, elapsed: TimeInterval, numerator: UInt32, denominator: UInt32) -> Double {
+        guard elapsed > 0, denominator > 0 else { return 0 }
+        let nanoseconds = Double(ticks) * Double(numerator) / Double(denominator)
+        return nanoseconds / (elapsed * 1_000_000_000) * 100
+    }
+
     public static func topByCPU(_ samples: [Self], limit: Int) -> ArraySlice<Self> {
         samples.sorted {
             if $0.cpuPercent != $1.cpuPercent { return $0.cpuPercent > $1.cpuPercent }
@@ -290,6 +297,7 @@ public struct MetricSnapshot: Equatable, Sendable {
     public var uptime: TimeInterval
     public var memory: MemoryReading
     public var disk: DiskReading
+    public var diskActivity: DiskActivity?
     public var network: NetworkReading
     public var sampledAt: Date
 
@@ -302,6 +310,7 @@ public struct MetricSnapshot: Equatable, Sendable {
         uptime: TimeInterval = 0,
         memory: MemoryReading = MemoryReading(),
         disk: DiskReading = DiskReading(),
+        diskActivity: DiskActivity? = nil,
         network: NetworkReading = NetworkReading(),
         sampledAt: Date = Date()
     ) {
@@ -313,6 +322,7 @@ public struct MetricSnapshot: Equatable, Sendable {
         self.uptime = uptime
         self.memory = memory
         self.disk = disk
+        self.diskActivity = diskActivity
         self.network = network
         self.sampledAt = sampledAt
     }
@@ -328,6 +338,7 @@ public struct MetricSnapshot: Equatable, Sendable {
             && lhs.uptime == rhs.uptime
             && lhs.memory == rhs.memory
             && lhs.disk == rhs.disk
+            && lhs.diskActivity == rhs.diskActivity
             && lhs.network == rhs.network
             && lhs.sampledAt == rhs.sampledAt
     }
@@ -340,6 +351,9 @@ public struct History: Sendable {
     public private(set) var memUsed: [Double] = []
     public private(set) var netDown: [Double] = []
     public private(set) var netUp: [Double] = []
+    public private(set) var diskRead: [Double] = []
+    public private(set) var diskWrite: [Double] = []
+    public private(set) var timestamps: [TimeInterval] = []
 
     public init(capacity: Int = 180) {
         self.capacity = max(1, capacity)
@@ -350,8 +364,13 @@ public struct History: Sendable {
         cpuSystem: Double,
         memUsed: Double,
         netDown: Double,
-        netUp: Double
+        netUp: Double,
+        diskActivity: DiskActivity? = nil,
+        sampledAt: Date = Date()
     ) {
+        Self.push(&timestamps, sampledAt.timeIntervalSinceReferenceDate, capacity: capacity)
+        Self.push(&diskRead, diskActivity?.read, capacity: capacity)
+        Self.push(&diskWrite, diskActivity?.write, capacity: capacity)
         Self.push(&self.cpuUser, cpuUser, capacity: capacity)
         Self.push(&self.cpuSystem, cpuSystem, capacity: capacity)
         Self.push(&self.memUsed, memUsed, capacity: capacity)
@@ -360,11 +379,7 @@ public struct History: Sendable {
     }
 
     public mutating func appendGap() {
-        Self.push(&self.cpuUser, nil, capacity: capacity)
-        Self.push(&self.cpuSystem, nil, capacity: capacity)
-        Self.push(&self.memUsed, nil, capacity: capacity)
-        Self.push(&self.netDown, nil, capacity: capacity)
-        Self.push(&self.netUp, nil, capacity: capacity)
+        append(cpuUser: .nan, cpuSystem: .nan, memUsed: .nan, netDown: .nan, netUp: .nan)
     }
 
     private static func push(_ values: inout [Double], _ value: Double?, capacity: Int) {
@@ -448,10 +463,15 @@ public enum DurationFormat {
         return "\(minutes) 分钟"
     }
 
-    public static func clock(_ date: Date) -> String {
+    private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
         formatter.dateFormat = "HH:mm:ss"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    public static func clock(_ date: Date) -> String {
+        clockFormatter.string(from: date)
     }
 }

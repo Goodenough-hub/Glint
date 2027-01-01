@@ -3,17 +3,22 @@ import Foundation
 import Darwin
 import GlintCore
 
+enum DiskScanStatus {
+    case idle, scanning, finished(Date)
+}
+
 final class SystemMonitor {
     var onSnapshot: ((MetricSnapshot) -> Void)?
     var onProcesses: (([ProcessSample]) -> Void)?
-    var onDiskFiles: (([DiskFileEntry]) -> Void)?
+    var onDiskFiles: (([DiskFileEntry], DiskScanStatus) -> Void)?
 
     private let queue = DispatchQueue(label: "app.glint.monitor", qos: .utility)
     private let fileQueue = DispatchQueue(label: "app.glint.diskfiles", qos: .utility)
-    private var diskFileGeneration = 0
+    private var diskScan: Progress?
+    private var diskCounters = DiskCounters()
     private var timer: DispatchSourceTimer?
     private var processTimer: DispatchSourceTimer?
-    private var foreground = false
+    private var demand = MonitorDemand()
     private var preferences = MonitorPreferences()
     private var reduceFrequency = true
     private var interval: TimeInterval?
@@ -23,12 +28,18 @@ final class SystemMonitor {
     private var previousCores: [CPUTicks] = []
     private var previousNetwork: (interface: String, down: UInt64, up: UInt64)?
     private var previousNetworkTime: TimeInterval?
+    private var lastSample = Date.distantPast
     private var cachedDisk = DiskReading()
     private var lastDiskSample = Date.distantPast
     private var diskFiles: [DiskFileEntry] = []
     private var previousProcessCPU: [Int32: (start: UInt64, total: UInt64)] = [:]
     private var previousProcessNet: [Int32: ProcessNetworkCounter.Entry] = [:]
     private var previousProcessTime: TimeInterval = 0
+    private let timebase: mach_timebase_info_data_t = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return info
+    }()
     private var needsBaseline = true
 
     init() {
@@ -67,6 +78,8 @@ final class SystemMonitor {
 
     func stop() {
         queue.async { [weak self] in
+            self?.diskScan?.cancel()
+            self?.diskScan = nil
             self?.timer?.cancel()
             self?.timer = nil
             self?.processTimer?.cancel()
@@ -74,21 +87,25 @@ final class SystemMonitor {
         }
     }
 
-    func setForeground(_ visible: Bool) {
+    func setDemand(_ next: MonitorDemand) {
         queue.async { [weak self] in
-            guard let self else { return }
-            if self.foreground == visible { return }
-            self.foreground = visible
+            guard let self, next != self.demand else { return }
+            let old = self.demand
+            self.demand = next
             guard self.timer != nil else { return }
             self.scheduleTimer()
-            if visible {
+            if next.dashboard == nil { self.diskCounters = DiskCounters() }
+            // 启动时主窗口可能紧跟在基线采样后出现，此时还没有足够的 CPU tick。
+            if next.foreground && !old.foreground && Date().timeIntervalSince(self.lastSample) > 0.3 {
                 self.sample()
-                // 打开面板立即建立进程与带宽基线，0.6 秒后的首轮即可显示速率与 CPU%。
+            }
+            if next.panel && !old.panel && self.diskFiles.isEmpty { self.scheduleDiskFileScan() }
+            if next.processNetwork != old.processNetwork { self.previousProcessNet.removeAll() }
+            if next.processes && (!old.processes || (next.processNetwork && !old.processNetwork)) {
+                // 先建立进程与带宽基线，0.6 秒后即可显示第一组速率。
                 self.sampleProcesses()
                 self.scheduleProcessTimer()
-                // 首次打开面板不等 60 秒缓存窗口，立刻扫描一次最大文件。
-                if self.diskFiles.isEmpty { self.scheduleDiskFileScan() }
-            } else {
+            } else if !next.processes {
                 self.processTimer?.cancel()
                 self.processTimer = nil
                 self.previousProcessCPU.removeAll(keepingCapacity: false)
@@ -103,7 +120,7 @@ final class SystemMonitor {
             guard let self, self.timer != nil else { return }
             if !self.needsBaseline { self.scheduleTimer() }
             self.sample()
-            if self.foreground {
+            if self.demand.processes {
                 self.sampleProcesses()
             }
         }
@@ -113,6 +130,7 @@ final class SystemMonitor {
         queue.async { [weak self] in
             guard let self else { return }
             self.needsBaseline = true
+            self.diskCounters = DiskCounters()
             self.previousCPU = nil
             self.previousCores = []
             self.previousNetwork = nil
@@ -125,7 +143,7 @@ final class SystemMonitor {
 
     private func scheduleTimer(firstDelay: TimeInterval? = nil) {
         let interval = preferences.interval(
-            foreground: foreground,
+            foreground: demand.foreground,
             lowPower: reduceFrequency && ProcessInfo.processInfo.isLowPowerModeEnabled
         )
         if timer != nil, self.interval == interval, firstDelay == nil { return }
@@ -140,7 +158,7 @@ final class SystemMonitor {
 
     private func scheduleProcessTimer() {
         processTimer?.cancel()
-        guard foreground else { processTimer = nil; return }
+        guard demand.processes else { processTimer = nil; return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 0.6, repeating: 2, leeway: .milliseconds(150))
         timer.setEventHandler { [weak self] in self?.sampleProcesses() }
@@ -150,9 +168,13 @@ final class SystemMonitor {
 
     private func sample() {
         let now = Date()
+        lastSample = now
         let cpu = readCPU()
         let cores = readPerCoreCPU()
         let network = readNetwork(now: now)
+        let activity = demand.dashboard == nil ? nil : diskCounters.sample(
+            DiskActivityReader.counters(), at: ProcessInfo.processInfo.systemUptime
+        )
         // CPU 和网络速率都需要两次计数。启动或唤醒后的第一轮只建立基线。
         if needsBaseline {
             needsBaseline = false
@@ -164,8 +186,8 @@ final class SystemMonitor {
         if now.timeIntervalSince(lastDiskSample) >= 60 {
             cachedDisk = readDisk()
             lastDiskSample = now
-            // 全卷遍历很重，只在面板打开时扫描；关闭面板后沿用上次结果。
-            if foreground { scheduleDiskFileScan() }
+            // 保留菜单面板的自动刷新。主窗口只在用户要求时遍历文件。
+            if demand.panel { scheduleDiskFileScan() }
         }
 
         var loads = [Double](repeating: 0, count: 3)
@@ -180,6 +202,7 @@ final class SystemMonitor {
             uptime: uptime,
             memory: memory,
             disk: cachedDisk,
+            diskActivity: activity,
             network: network,
             sampledAt: now
         )
@@ -313,21 +336,31 @@ final class SystemMonitor {
     }
 
     private func refreshDisk() {
+        diskScan?.cancel()
+        diskScan = nil
+        diskFiles = []
+        DispatchQueue.main.async { [weak self] in self?.onDiskFiles?([], .idle) }
         lastDiskSample = .distantPast
         sample()
     }
 
-    /// 在后台队列扫描所选卷上的最大文件；用 generation 丢弃切换卷或重启后的过期结果。
+    func scanDisk() {
+        queue.async { [weak self] in self?.scheduleDiskFileScan() }
+    }
+
     private func scheduleDiskFileScan() {
-        diskFileGeneration += 1
-        let generation = diskFileGeneration
-        let root = LocalVolume.selected(id: preferences.volumeID)?.scanRoot
+        guard diskScan == nil, let root = LocalVolume.selected(id: preferences.volumeID)?.scanRoot else { return }
+        let scan = Progress(totalUnitCount: -1)
+        diskScan = scan
+        let previous = diskFiles
+        DispatchQueue.main.async { [weak self] in self?.onDiskFiles?(previous, .scanning) }
         fileQueue.async { [weak self] in
-            let files = root.map { DiskFileScanner.scan(root: $0.url, pathPrefix: $0.pathPrefix) } ?? []
+            let files = DiskFileScanner.scan(root: root.url, pathPrefix: root.pathPrefix) { scan.isCancelled }
             self?.queue.async { [weak self] in
-                guard let self, self.diskFileGeneration == generation else { return }
+                guard let self, self.diskScan === scan else { return }
+                self.diskScan = nil
                 self.diskFiles = files
-                DispatchQueue.main.async { self.onDiskFiles?(files) }
+                DispatchQueue.main.async { self.onDiskFiles?(files, .finished(Date())) }
             }
         }
     }
@@ -458,7 +491,7 @@ final class SystemMonitor {
     }
 
     private func sampleProcesses() {
-        guard foreground else { return }
+        guard demand.processes else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = previousProcessTime > 0 ? max(0.05, now - previousProcessTime) : 0
 
@@ -495,8 +528,8 @@ final class SystemMonitor {
             var cpuPercent = 0.0
             if elapsed > 0, let previous = previousProcessCPU[pid], previous.start == start,
                totalCPU >= previous.total {
-                let delta = Double(totalCPU - previous.total)
-                cpuPercent = delta / (elapsed * 1_000_000_000) * 100
+                cpuPercent = ProcessSample.cpuUsage(ticks: totalCPU - previous.total, elapsed: elapsed,
+                                                    numerator: timebase.numer, denominator: timebase.denom)
             }
             nextCPU[pid] = (start: start, total: totalCPU)
             startsByPID[pid] = start
@@ -509,7 +542,7 @@ final class SystemMonitor {
             ))
         }
 
-        var currentNet = Self.readProcessNetworkCounters()
+        var currentNet = demand.processNetwork ? Self.readProcessNetworkCounters() : [:]
         for (pid, entry) in currentNet {
             if let start = startsByPID[pid] {
                 var updated = entry
@@ -550,6 +583,10 @@ final class SystemMonitor {
         previousProcessCPU = nextCPU
         previousProcessNet = currentNet
         previousProcessTime = now
+        if elapsed == 0 && !demand.panel {
+            DispatchQueue.main.async { [weak self] in self?.onProcesses?([]) }
+            return
+        }
 
         let topCPU = ProcessSample.topByCPU(samples, limit: 10)
         let topMemory = ProcessSample.topByFootprint(samples, limit: 10)

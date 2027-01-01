@@ -19,6 +19,7 @@ struct PaletteActions {
     var closeAllPins: () -> Void = {}
     var closePin: (UUID) -> Void = { _ in }
     var refreshNow: () -> Void = {}
+    var scanDisk: () -> Void = {}
     var quit: () -> Void = {}
 }
 
@@ -27,6 +28,7 @@ final class AppState: ObservableObject {
     @Published var snapshot = MetricSnapshot()
     @Published var processes: [ProcessSample] = []
     @Published var diskFiles: [DiskFileEntry] = []
+    @Published var diskScan: DiskScanStatus = .idle
     @Published var history = History(capacity: 180)
     @Published var hasSample = false
     @Published var page: PanelPage = .home
@@ -86,9 +88,11 @@ final class AppState: ObservableObject {
         history.append(
             cpuUser: snapshot.cpu.user,
             cpuSystem: snapshot.cpu.system,
-            memUsed: snapshot.memory.usedRatio * 100,
-            netDown: snapshot.network.downPerSecond,
-            netUp: snapshot.network.upPerSecond
+            memUsed: snapshot.memory.total > 0 ? snapshot.memory.usedRatio * 100 : .nan,
+            netDown: snapshot.network.interface.isEmpty ? .nan : snapshot.network.downPerSecond,
+            netUp: snapshot.network.interface.isEmpty ? .nan : snapshot.network.upPerSecond,
+            diskActivity: snapshot.diskActivity,
+            sampledAt: snapshot.sampledAt
         )
         statusNote = "实时数据 · \(DurationFormat.clock(snapshot.sampledAt)) 采样"
     }

@@ -16,12 +16,12 @@ private func runDiagnosticDump() -> Never {
     monitor.onProcesses = { samplesFromMonitor in
         processes = samplesFromMonitor
     }
-    monitor.onDiskFiles = { files in
+    monitor.onDiskFiles = { files, _ in
         diskFiles = files
     }
 
     monitor.start()
-    monitor.setForeground(true)
+    monitor.setDemand(MonitorDemand(panel: true))
 
     let deadline = Date().addingTimeInterval(3.5)
     while Date() < deadline {

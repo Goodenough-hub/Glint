@@ -22,6 +22,10 @@ struct MonitorSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             SettingsGroup("采样") {
+                SettingRow("实时数据", detail: "查看 CPU、内存、存储和网络的变化。") {
+                    SettingsLink("资源概览") { navigate(.dashboard) }
+                }
+                Divider()
                 SettingRow("后台刷新间隔", detail: "间隔越长，后台耗电越少。") {
                     Picker("后台刷新间隔", selection: $preferences.monitor.backgroundInterval) {
                         ForEach(MonitorPreferences.Interval.allCases, id: \.self) { interval in

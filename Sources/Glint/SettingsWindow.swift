@@ -3,6 +3,7 @@ import SwiftUI
 import GlintCore
 
 enum SettingsPage: String {
+    case dashboard = "资源概览"
     case general = "通用设置"
     case layout = "菜单栏布局"
     case monitor = "系统监控"
@@ -13,6 +14,7 @@ enum SettingsPage: String {
 
     var symbol: String {
         switch self {
+        case .dashboard: "square.grid.2x2"
         case .general: "gearshape"
         case .layout: "menubar.rectangle"
         case .monitor: "waveform.path.ecg"
@@ -28,6 +30,16 @@ final class SettingsWindow: NSWindow {
     private let session: SettingsSession
     private let editor: LayoutEditor
     private let hotKeys: HotKeyCenter
+
+    var onMonitorChange: (() -> Void)? {
+        get { session.onMonitorChange }
+        set { session.onMonitorChange = newValue }
+    }
+
+    var visibleMetric: MonitorPreferences.HomeCard? {
+        guard page == .dashboard, isVisible, !isMiniaturized, occlusionState.contains(.visible) else { return nil }
+        return session.metric
+    }
 
     var page: SettingsPage {
         get { session.page }
@@ -72,12 +84,18 @@ final class SettingsWindow: NSWindow {
 
 private final class SettingsSession: ObservableObject {
     @Published private(set) var page: SettingsPage
+    @Published var metric: MonitorPreferences.HomeCard = .cpu {
+        didSet { if metric != oldValue { onMonitorChange?() } }
+    }
+    var onMonitorChange: (() -> Void)?
     let login = LoginItem()
 
     init(page: SettingsPage) { self.page = page }
 
     func navigate(_ next: SettingsPage) {
-        if next != page { page = next }
+        guard next != page else { return }
+        page = next
+        onMonitorChange?()
     }
 }
 
@@ -94,14 +112,20 @@ private struct SettingsView: View {
             Divider()
             VStack(spacing: 0) {
                 header.padding(.horizontal, 26).frame(height: 72)
+                if session.page == .dashboard {
+                    ResourceTabs(state: editor.state, selection: $session.metric)
+                        .frame(maxWidth: 844)
+                        .padding(.horizontal, 26)
+                        .padding(.bottom, 14)
+                }
                 ScrollView {
                     content
                         .frame(maxWidth: 844, alignment: .leading)
                         .padding(.horizontal, 26)
-                        .padding(.bottom, 22)
+                        .padding(.bottom, session.page == .dashboard ? 12 : 22)
                         .frame(maxWidth: .infinity)
                 }
-                .id(session.page)
+                .id(session.page == .dashboard ? session.metric.rawValue : session.page.rawValue)
             }
         }
         .background(Color.glint(light: 0xFAFBFA, dark: 0x1E2827))
@@ -117,7 +141,8 @@ private struct SettingsView: View {
                 Text("Glint").font(.system(size: 23, weight: .semibold))
             }
             .padding(.leading, 8)
-            .padding(.bottom, 12)
+            .padding(.bottom, 8)
+            route(.dashboard)
             sidebarGroup("通用")
             route(.general)
             route(.layout)
@@ -139,7 +164,7 @@ private struct SettingsView: View {
 
     private func sidebarGroup(_ name: String) -> some View {
         Text(name).foregroundStyle(Theme.sub).font(.system(size: 12, weight: .medium))
-            .padding(.leading, 10).padding(.top, 15).padding(.bottom, 4)
+            .padding(.leading, 10).padding(.top, 10).padding(.bottom, 4)
     }
 
     private func route(_ page: SettingsPage) -> some View {
@@ -172,7 +197,11 @@ private struct SettingsView: View {
                 .help("撤销上一步 (⌘Z)")
                 Divider().frame(height: 15)
             }
-            if session.page != .about {
+            if session.page == .dashboard {
+                ResourceTimestamp(state: editor.state)
+                Divider().frame(height: 15)
+                SettingsLink("监控设置") { session.navigate(.monitor) }
+            } else if session.page != .about {
                 Button("恢复默认", action: reset).buttonStyle(.plain).help("恢复本页默认设置")
             }
             if session.page == .layout {
@@ -193,6 +222,7 @@ private struct SettingsView: View {
 
     @ViewBuilder private var content: some View {
         switch session.page {
+        case .dashboard: ResourceDetail(state: editor.state, metric: session.metric)
         case .general: GeneralSettingsView(preferences: preferences, login: session.login, navigate: session.navigate)
         case .layout: LayoutView(editor: editor)
         case .monitor: MonitorSettingsView(preferences: preferences, navigate: session.navigate)
@@ -213,7 +243,7 @@ private struct SettingsView: View {
         case .capture: preferences.capture = CapturePreferences()
         case .pin: preferences.pin = PinPreferences()
         case .shortcuts: hotKeys.resetShortcuts()
-        case .about: break
+        case .dashboard, .about: break
         }
     }
 }
